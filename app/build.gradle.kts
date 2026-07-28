@@ -38,7 +38,6 @@ android {
 }
 
 dependencies {
-    implementation("org.mariadb.jdbc:mariadb-java-client:3.5.9")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     implementation(platform(libs.androidx.compose.bom))

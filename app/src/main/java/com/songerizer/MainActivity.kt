@@ -38,8 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.songerizer.data.local.LocalDatabase
 import com.songerizer.data.model.Song
-import com.songerizer.data.remote.MySqlService
 import com.songerizer.data.repository.SongRepository
 import com.songerizer.data.repository.StatsRepository
 import com.songerizer.ui.theme.SongerizerTheme
@@ -50,9 +50,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val mySqlService = MySqlService()
-        val songRepository = SongRepository(mySqlService)
-        val statsRepository = StatsRepository(mySqlService)
+        val localDatabase = LocalDatabase(this)
+        val songRepository = SongRepository(localDatabase)
+        val statsRepository = StatsRepository(localDatabase)
 
         setContent {
             SongerizerTheme {
