@@ -1,7 +1,4 @@
-- [x] Modify `Theme.kt` to force dark theme and pure black background
-    - [x] Update `SongerizerTheme` parameters
-    - [x] Update `DarkColorScheme` definition
-- [x] Verify the changes
-    - [x] Run a build to ensure no syntax errors
-    - [x] Preview `GreetingPreview` with `Surface` to confirm black background
+- [x] Modify `MenuOption` enum in `MainActivity.kt` to add `visible` property
+- [x] Filter menu options in `MainMenuScreen`
+- [x] Verify changes (Build and Manual)
 - [x] Create walkthrough summary

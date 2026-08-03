@@ -3,18 +3,26 @@ package com.songerizer
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.media.MediaPlayer
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -38,16 +47,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import com.songerizer.data.local.LocalDatabase
 import com.songerizer.data.local.audioFileFor
 import com.songerizer.data.local.findAudioFile
@@ -55,11 +72,16 @@ import com.songerizer.data.model.Song
 import com.songerizer.data.remote.YouTubeSearchResult
 import com.songerizer.data.remote.downloadYouTubeAudio
 import com.songerizer.data.remote.searchYouTube
+import com.songerizer.data.repository.EinsteinRepository
+import com.songerizer.data.repository.SongMatch
 import com.songerizer.data.repository.SongRepository
 import com.songerizer.data.repository.StatsRepository
+import com.songerizer.ml.MiniLmEmbedder
 import com.songerizer.ui.theme.SongerizerTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,6 +90,10 @@ class MainActivity : ComponentActivity() {
         val localDatabase = LocalDatabase(this)
         val songRepository = SongRepository(localDatabase)
         val statsRepository = StatsRepository(localDatabase)
+        val einsteinRepository = EinsteinRepository(localDatabase)
+        // Loads the ~23MB ONNX model + builds an inference session on first use, so this
+        // stays lazy rather than adding startup cost to every app launch.
+        val miniLmEmbedder by lazy { MiniLmEmbedder.load(applicationContext) }
 
         setContent {
             SongerizerTheme {
@@ -75,6 +101,8 @@ class MainActivity : ComponentActivity() {
                     SongerizerApp(
                         songRepository = songRepository,
                         statsRepository = statsRepository,
+                        einsteinRepository = einsteinRepository,
+                        miniLmEmbedder = { miniLmEmbedder },
                         modifier = Modifier.padding(innerPadding)
                     )
                 }
@@ -83,12 +111,16 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class MenuOption(val label: String) {
-    SIMON("Simon"),
-    DYLAN("Dylan"),
-    KASEM("Kasem"),
-    ROCKYOKIE("Rockyokie"),
-    RECORDING_STUDIO("Recording Studio"),
+private enum class MenuOption(
+    val label: String,
+    @DrawableRes val iconRes: Int? = null,
+    val visible: Boolean = true
+) {
+    SIMON("Simon", R.drawable.menu_simon),
+    DYLAN("Dylan", R.drawable.menu_dylan),
+    KASEM("Kasem", R.drawable.menu_kasem),
+    ROCKYOKIE("Rockyokie", R.drawable.menu_rockyokie, visible = false),
+    RECORDING_STUDIO("Recording Studio", R.drawable.menu_recording_studio),
     EINSTEIN("Einstein"),
     ABOUT("About")
 }
@@ -97,11 +129,14 @@ private enum class MenuOption(val label: String) {
 fun SongerizerApp(
     songRepository: SongRepository,
     statsRepository: StatsRepository,
+    einsteinRepository: EinsteinRepository,
+    miniLmEmbedder: () -> MiniLmEmbedder,
     modifier: Modifier = Modifier
 ) {
     var currentScreen by remember { mutableStateOf<MenuOption?>(null) }
     var songToEdit by remember { mutableStateOf<Song?>(null) }
     var simonSelectedSong by remember { mutableStateOf<Song?>(null) }
+    var einsteinSelectedSong by remember { mutableStateOf<Song?>(null) }
     var kasemSelectedResult by remember { mutableStateOf<YouTubeSearchResult?>(null) }
 
     when (currentScreen) {
@@ -150,6 +185,19 @@ fun SongerizerApp(
             },
             modifier = modifier
         )
+        MenuOption.EINSTEIN -> EinsteinScreen(
+            einsteinRepository = einsteinRepository,
+            miniLmEmbedder = miniLmEmbedder,
+            songRepository = songRepository,
+            selectedSong = einsteinSelectedSong,
+            onSelectedSongChange = { einsteinSelectedSong = it },
+            onBack = { currentScreen = null },
+            onEditSong = { song ->
+                songToEdit = song
+                currentScreen = MenuOption.DYLAN
+            },
+            modifier = modifier
+        )
         else -> PlaceholderScreen(
             title = currentScreen!!.label,
             onBack = { currentScreen = null },
@@ -158,6 +206,7 @@ fun SongerizerApp(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MainMenuScreen(onSelect: (MenuOption) -> Unit, modifier: Modifier = Modifier) {
     Column(modifier = modifier.fillMaxHeight().padding(16.dp)) {
@@ -165,16 +214,71 @@ private fun MainMenuScreen(onSelect: (MenuOption) -> Unit, modifier: Modifier = 
             text = "Songerizer",
             fontSize = 28.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(bottom = 24.dp)
+            modifier = Modifier.padding(bottom = 16.dp)
         )
-        MenuOption.entries.forEach { option ->
-            Button(
-                onClick = { onSelect(option) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp)
-            ) {
-                Text(option.label, fontSize = 18.sp)
+        FlowRow(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            MenuOption.entries.filter { it.visible }.forEach { option ->
+                MenuTile(
+                    option = option,
+                    onClick = { onSelect(option) },
+                    modifier = Modifier.fillMaxWidth(0.47f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuTile(option: MenuOption, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.aspectRatio(1f),
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 2.dp
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (option.iconRes != null) {
+                Image(
+                    painter = painterResource(option.iconRes),
+                    contentDescription = option.label,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))
+                            )
+                        )
+                        .padding(top = 24.dp, bottom = 8.dp, start = 8.dp, end = 8.dp)
+                ) {
+                    Text(
+                        text = option.label,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+                }
+            } else {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = option.label,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
             }
         }
     }
@@ -202,12 +306,7 @@ private val ABOUT_ENTRIES = listOf(
             "theme. Sometimes it’s vibes. Sometimes it’s because your brain said, “These " +
             "should meet.”"
     ),
-    AboutEntry(
-        "Rockyokie",
-        "Rockyokie is where a Kasem search result turns into an actual song—play the " +
-            "YouTube video right there, fill in the title, artist, capo, and lyrics, and " +
-            "hit save to pull the audio down as an MP3 and file the details in your catalog."
-    ),
+
     AboutEntry(
         "Recording Studio",
         "Recording Studio is the “I can do it myself” room. Record simple audio, save it " +
@@ -224,9 +323,6 @@ private val ABOUT_ENTRIES = listOf(
 @Composable
 private fun AboutScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     Column(modifier = modifier.fillMaxHeight()) {
-        Button(onClick = onBack, modifier = Modifier.padding(bottom = 16.dp)) {
-            Text("Back")
-        }
         Text(
             text = "About",
             fontSize = 24.sp,
@@ -252,6 +348,9 @@ private fun AboutScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     modifier = Modifier.padding(bottom = 16.dp)
                 )
             }
+        }
+        Button(onClick = onBack, modifier = Modifier.padding(top = 16.dp)) {
+            Text("Back")
         }
     }
 }
@@ -297,9 +396,6 @@ private fun KasemScreen(
     }
 
     Column(modifier = modifier.fillMaxHeight()) {
-        Button(onClick = onBack, modifier = Modifier.padding(bottom = 8.dp)) {
-            Text("Back to Menu")
-        }
         Text(
             text = "Kasem — Find Songs on YouTube",
             fontSize = 24.sp,
@@ -310,36 +406,14 @@ private fun KasemScreen(
             value = query,
             onValueChange = { query = it },
             label = { Text("Artist, title, lyric snippet, or a YouTube link") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(
+                onSearch = { if (!isSearching && query.isNotBlank()) runSearch() }
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 8.dp)
         )
-        Row(modifier = Modifier.padding(bottom = 8.dp)) {
-            Button(
-                enabled = !isSearching && query.isNotBlank(),
-                onClick = { runSearch() },
-                modifier = Modifier.padding(end = 8.dp)
-            ) {
-                Text(if (isSearching) "Searching…" else "Search")
-            }
-            if (query.startsWith("http://") || query.startsWith("https://")) {
-                Button(
-                    onClick = {
-                        onResultSelected(
-                            YouTubeSearchResult(
-                                title = "",
-                                uploaderName = "",
-                                url = query,
-                                durationSeconds = 0,
-                                viewCount = -1
-                            )
-                        )
-                    }
-                ) {
-                    Text("Open Link")
-                }
-            }
-        }
 
         statusMessage?.let {
             Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
@@ -366,6 +440,141 @@ private fun KasemScreen(
                 item { Text("----------------", fontSize = 21.sp) }
             }
         }
+
+        Row(modifier = Modifier.padding(top = 8.dp)) {
+            Button(
+                enabled = !isSearching && query.isNotBlank(),
+                onClick = { runSearch() },
+                modifier = Modifier.padding(end = 8.dp)
+            ) {
+                Text(if (isSearching) "Searching…" else "Search")
+            }
+            if (query.startsWith("http://") || query.startsWith("https://")) {
+                Button(
+                    onClick = {
+                        onResultSelected(
+                            YouTubeSearchResult(
+                                title = "",
+                                uploaderName = "",
+                                url = query,
+                                durationSeconds = 0,
+                                viewCount = -1
+                            )
+                        )
+                    }
+                ) {
+                    Text("Open Link")
+                }
+            }
+        }
+        Button(onClick = onBack, modifier = Modifier.padding(top = 8.dp)) {
+            Text("Back to Menu")
+        }
+    }
+}
+
+@Composable
+private fun EinsteinScreen(
+    einsteinRepository: EinsteinRepository,
+    miniLmEmbedder: () -> MiniLmEmbedder,
+    songRepository: SongRepository,
+    selectedSong: Song?,
+    onSelectedSongChange: (Song?) -> Unit,
+    onBack: () -> Unit,
+    onEditSong: (Song) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (selectedSong != null) {
+        SongDetailScreen(
+            song = selectedSong,
+            onBack = { onSelectedSongChange(null) },
+            onEdit = onEditSong,
+            modifier = modifier
+        )
+        return
+    }
+
+    var prompt by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<SongMatch>>(emptyList()) }
+    var isSearching by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun runSearch() {
+        isSearching = true
+        statusMessage = null
+        scope.launch {
+            try {
+                val embedding = withContext(Dispatchers.Default) { miniLmEmbedder().embed(prompt) }
+                results = einsteinRepository.search(embedding)
+                if (results.isEmpty()) statusMessage = "No matches found."
+            } catch (e: Exception) {
+                statusMessage = "Search failed: ${e.message}"
+            } finally {
+                isSearching = false
+            }
+        }
+    }
+
+    Column(modifier = modifier.fillMaxHeight()) {
+        Text(
+            text = "Einstein — Describe the Song You Want",
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        OutlinedTextField(
+            value = prompt,
+            onValueChange = { prompt = it },
+            label = { Text("Theme, mood, occasion, a lyric fragment, anything") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(
+                onSearch = { if (!isSearching && prompt.isNotBlank()) runSearch() }
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
+        )
+
+        statusMessage?.let {
+            Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
+        }
+
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            items(results) { match ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            scope.launch {
+                                songRepository.updateLastViewed(match.song.title)
+                                onSelectedSongChange(match.song)
+                            }
+                        }
+                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                ) {
+                    Text(text = match.song.title, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(text = "${match.song.artist}  •  match distance ${"%.3f".format(match.distance)}", fontSize = 14.sp)
+                }
+                HorizontalDivider()
+            }
+            if (results.isEmpty() && !isSearching) {
+                item { Text("----------------", fontSize = 21.sp) }
+            }
+        }
+
+        Row(modifier = Modifier.padding(top = 8.dp)) {
+            Button(
+                enabled = !isSearching && prompt.isNotBlank(),
+                onClick = { runSearch() },
+                modifier = Modifier.padding(end = 8.dp)
+            ) {
+                Text(if (isSearching) "Searching…" else "Search")
+            }
+        }
+        Button(onClick = onBack, modifier = Modifier.padding(top = 8.dp)) {
+            Text("Back to Menu")
+        }
     }
 }
 
@@ -386,9 +595,6 @@ private fun RockyokieScreen(
     val scope = rememberCoroutineScope()
 
     Column(modifier = modifier.fillMaxHeight()) {
-        Button(onClick = onBack, modifier = Modifier.padding(bottom = 8.dp)) {
-            Text("Back to Search")
-        }
         Text(
             text = "Rockyokie — Save from YouTube",
             fontSize = 24.sp,
@@ -397,21 +603,11 @@ private fun RockyokieScreen(
         )
 
         if (youTubeResult == null) {
-            Text("No video selected.")
+            Text("No video selected.", modifier = Modifier.weight(1f))
+            Button(onClick = onBack, modifier = Modifier.padding(top = 8.dp)) {
+                Text("Back to Search")
+            }
             return@Column
-        }
-
-        Button(
-            onClick = {
-                try {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(youTubeResult.url)))
-                } catch (e: ActivityNotFoundException) {
-                    statusMessage = "No browser or YouTube app installed to open this link"
-                }
-            },
-            modifier = Modifier.padding(bottom = 8.dp)
-        ) {
-            Text("▶ Watch on YouTube")
         }
 
         OutlinedTextField(
@@ -486,22 +682,37 @@ private fun RockyokieScreen(
         ) {
             Text(if (isSaving) "Saving…" else "Save")
         }
+        Button(
+            onClick = {
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, youTubeResult.url.toUri()))
+                } catch (e: ActivityNotFoundException) {
+                    statusMessage = "No browser or YouTube app installed to open this link"
+                }
+            },
+            modifier = Modifier.padding(top = 8.dp)
+        ) {
+            Text("▶ Watch on YouTube")
+        }
+        Button(onClick = onBack, modifier = Modifier.padding(top = 8.dp)) {
+            Text("Back to Search")
+        }
     }
 }
 
 @Composable
 private fun PlaceholderScreen(title: String, onBack: () -> Unit, modifier: Modifier = Modifier) {
     Column(modifier = modifier.fillMaxHeight()) {
-        Button(onClick = onBack, modifier = Modifier.padding(bottom = 16.dp)) {
-            Text("Back")
-        }
         Text(
             text = title,
             fontSize = 24.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(bottom = 8.dp)
         )
-        Text("Coming soon", fontSize = 18.sp)
+        Text("Coming soon", fontSize = 18.sp, modifier = Modifier.weight(1f))
+        Button(onClick = onBack, modifier = Modifier.padding(top = 16.dp)) {
+            Text("Back")
+        }
     }
 }
 
@@ -537,14 +748,6 @@ private fun DylanScreen(
     val scope = rememberCoroutineScope()
 
     Column(modifier = modifier.fillMaxHeight()) {
-        Button(
-            onClick = {
-                onBack(songToEdit?.copy(title = title, capo = capo, content = content))
-            },
-            modifier = Modifier.padding(bottom = 8.dp)
-        ) {
-            Text(if (originalTitle != null) "Back" else "Back to Menu")
-        }
         Text(
             text = if (originalTitle != null) "Dylan — Edit Song" else "Dylan — New Song",
             fontSize = 24.sp,
@@ -643,6 +846,14 @@ private fun DylanScreen(
         ) {
             Text(if (originalTitle != null) "Update Song" else "Save Song")
         }
+        Button(
+            onClick = {
+                onBack(songToEdit?.copy(title = title, capo = capo, content = content))
+            },
+            modifier = Modifier.padding(top = 8.dp)
+        ) {
+            Text(if (originalTitle != null) "Back" else "Back to Menu")
+        }
     }
 }
 
@@ -675,34 +886,10 @@ fun SongListScreen(
     }
 
     Column(modifier = modifier.fillMaxHeight()) {
-        Button(onClick = onBack, modifier = Modifier.padding(bottom = 8.dp)) {
-            Text("Back to Menu")
-        }
         Text(
             text = if (songCount != null) "Total Songs: $songCount" else "Loading stats...",
             modifier = Modifier.padding(bottom = 16.dp)
         )
-        Button(onClick = { scope.launch { songs = songRepository.getAllSongs("last_viewed") } }) {
-            Text("Fetch All Songs sorted by Never viewed")
-        }
-        Button(onClick = { scope.launch { songs = songRepository.getRankedSongs("1", "title") } }) {
-            Text("Fetch Songs Where Rank=1")
-        }
-        Button(onClick = { scope.launch { songs = songRepository.getRankedSongs("", "`rank`") } }) {
-            Text("Fetch Songs Where Rank is blank")
-        }
-        Button(onClick = { scope.launch { songs = songRepository.getRankedSongs("10", "title") } }) {
-            Text("Fetch Songs Where Rank =10")
-        }
-        Button(onClick = { scope.launch { songs = songRepository.getRankedSongs("%", "`rank`") } }) {
-            Text("Fetch All Songs sorted by Rank")
-        }
-        Button(onClick = { scope.launch { songs = songRepository.getAllSongs("last_viewed desc") } }) {
-            Text("Fetch All Songs sorted by Last view")
-        }
-        Button(onClick = { scope.launch { songs = songRepository.getAllSongs("last_viewed Desc limit 25") } }) {
-            Text("Last 25 Viewed Songs")
-        }
 
         LazyColumn(modifier = Modifier.weight(1f)) {
             items(songs) { song ->
@@ -724,6 +911,39 @@ fun SongListScreen(
             if (songs.isEmpty()) {
                 item { Text("----------------", fontSize = 21.sp) }
             }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 240.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(top = 8.dp)
+        ) {
+            Button(onClick = { scope.launch { songs = songRepository.getAllSongs("last_viewed") } }) {
+                Text("Fetch All Songs sorted by Never viewed")
+            }
+            Button(onClick = { scope.launch { songs = songRepository.getRankedSongs("1", "title") } }) {
+                Text("Fetch Songs Where Rank=1")
+            }
+            Button(onClick = { scope.launch { songs = songRepository.getRankedSongs("", "`rank`") } }) {
+                Text("Fetch Songs Where Rank is blank")
+            }
+            Button(onClick = { scope.launch { songs = songRepository.getRankedSongs("10", "title") } }) {
+                Text("Fetch Songs Where Rank =10")
+            }
+            Button(onClick = { scope.launch { songs = songRepository.getRankedSongs("%", "title") } }) {
+                Text("Fetch All Songs sorted by title")
+            }
+            Button(onClick = { scope.launch { songs = songRepository.getAllSongs("last_viewed desc") } }) {
+                Text("Fetch All Songs sorted by Last view")
+            }
+            Button(onClick = { scope.launch { songs = songRepository.getAllSongs("last_viewed Desc limit 25") } }) {
+                Text("Last 25 Viewed Songs")
+            }
+        }
+        Button(onClick = onBack, modifier = Modifier.padding(top = 8.dp)) {
+            Text("Back to Menu")
         }
     }
 }
@@ -786,7 +1006,7 @@ private fun ChordLine(line: String) {
 
 private const val AUTO_SCROLL_DP_PER_SEC = 12f
 private const val AUTO_SCROLL_TICK_MS = 50L
-private const val AUTO_SCROLL_COUNTDOWN_SECONDS = 20
+private const val AUTO_SCROLL_COUNTDOWN_SECONDS = 10
 
 private enum class ScrollMode { IDLE, COUNTDOWN, SCROLLING }
 
@@ -801,14 +1021,46 @@ fun SongDetailScreen(
     val scrollState = rememberScrollState()
     var scrollMode by remember { mutableStateOf(ScrollMode.IDLE) }
     var countdownSeconds by remember { mutableStateOf(0) }
-    // Plain mutable cell (not Compose state) shared by both effects below so a write from
-    // one is immediately visible to the other, without triggering a recomposition itself.
-    val isProgrammaticScroll = remember { booleanArrayOf(false) }
+    // Incremented on every touch of the lyrics area; restarting the LaunchedEffect below
+    // so any touch (tap or drag-to-reposition) restarts the countdown from scratch.
+    var touchCount by remember { mutableStateOf(0) }
     val density = LocalDensity.current
 
-    val audioFile = remember(song.id) { findAudioFile(context, song.title) }
+    var audioFile by remember(song.id) { mutableStateOf(findAudioFile(context, song.title)) }
     var mediaPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
     var isPlayingAudio by remember(song.id) { mutableStateOf(false) }
+    var isDownloading by remember(song.id) { mutableStateOf(false) }
+    var downloadStatusMessage by remember(song.id) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun downloadFromInternet() {
+        isDownloading = true
+        downloadStatusMessage = null
+        scope.launch {
+            val query = listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" ")
+            val searchResult = searchYouTube(query)
+            val topResult = searchResult.getOrNull()?.firstOrNull()
+            when {
+                searchResult.isFailure ->
+                    downloadStatusMessage = "Search failed: ${searchResult.exceptionOrNull()?.message}"
+                topResult == null -> downloadStatusMessage = "No results found on YouTube."
+                else -> {
+                    val destination = audioFileFor(context, song.title)
+                    if (destination == null) {
+                        downloadStatusMessage = "Couldn't resolve a file name for this title"
+                    } else {
+                        downloadYouTubeAudio(topResult.url, destination)
+                            .onSuccess {
+                                audioFile = destination
+                                downloadStatusMessage = "Downloaded."
+                            }
+                            .onFailure { downloadStatusMessage = "Download failed: ${it.message}" }
+                    }
+                }
+            }
+            isDownloading = false
+        }
+    }
 
     DisposableEffect(song.id) {
         onDispose {
@@ -817,76 +1069,26 @@ fun SongDetailScreen(
         }
     }
 
-    LaunchedEffect(scrollMode) {
-        when (scrollMode) {
-            ScrollMode.IDLE -> {}
-            ScrollMode.COUNTDOWN -> {
-                for (secondsLeft in AUTO_SCROLL_COUNTDOWN_SECONDS downTo 1) {
-                    countdownSeconds = secondsLeft
-                    delay(1000)
-                }
-                scrollMode = ScrollMode.SCROLLING
-            }
-            ScrollMode.SCROLLING -> {
-                val pixelsPerTick = with(density) { AUTO_SCROLL_DP_PER_SEC.dp.toPx() } * (AUTO_SCROLL_TICK_MS / 1000f)
-                while (scrollMode == ScrollMode.SCROLLING) {
-                    delay(AUTO_SCROLL_TICK_MS)
-                    if (scrollState.value >= scrollState.maxValue) {
-                        scrollMode = ScrollMode.IDLE
-                        break
-                    }
-                    isProgrammaticScroll[0] = true
-                    scrollState.scrollBy(pixelsPerTick)
-                    isProgrammaticScroll[0] = false
-                }
-            }
-        }
-    }
+    LaunchedEffect(touchCount) {
+        if (touchCount == 0) return@LaunchedEffect
 
-    LaunchedEffect(scrollState.isScrollInProgress) {
-        if (scrollState.isScrollInProgress && !isProgrammaticScroll[0]) {
-            scrollMode = ScrollMode.IDLE
+        scrollMode = ScrollMode.COUNTDOWN
+        for (secondsLeft in AUTO_SCROLL_COUNTDOWN_SECONDS downTo 1) {
+            countdownSeconds = secondsLeft
+            delay(1000)
         }
+
+        scrollMode = ScrollMode.SCROLLING
+        val pixelsPerTick = with(density) { AUTO_SCROLL_DP_PER_SEC.dp.toPx() } * (AUTO_SCROLL_TICK_MS / 1000f)
+        while (true) {
+            delay(AUTO_SCROLL_TICK_MS)
+            if (scrollState.value >= scrollState.maxValue) break
+            scrollState.scrollBy(pixelsPerTick)
+        }
+        scrollMode = ScrollMode.IDLE
     }
 
     Column(modifier = modifier.fillMaxHeight()) {
-        Row(modifier = Modifier.padding(bottom = 8.dp)) {
-            Button(onClick = onBack) {
-                Text("Back")
-            }
-            Button(onClick = { onEdit(song) }, modifier = Modifier.padding(start = 8.dp)) {
-                Text("Edit")
-            }
-            if (audioFile != null) {
-                Button(
-                    onClick = {
-                        val player = mediaPlayer
-                        when {
-                            player == null -> {
-                                mediaPlayer = MediaPlayer().apply {
-                                    setDataSource(audioFile.absolutePath)
-                                    setOnCompletionListener { isPlayingAudio = false }
-                                    prepare()
-                                    start()
-                                }
-                                isPlayingAudio = true
-                            }
-                            isPlayingAudio -> {
-                                player.pause()
-                                isPlayingAudio = false
-                            }
-                            else -> {
-                                player.start()
-                                isPlayingAudio = true
-                            }
-                        }
-                    },
-                    modifier = Modifier.padding(start = 8.dp)
-                ) {
-                    Text(if (isPlayingAudio) "⏸ Pause" else "▶ Play")
-                }
-            }
-        }
         Text(text = song.title, fontSize = 24.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(bottom = 4.dp))
         Text(
@@ -916,9 +1118,13 @@ fun SongDetailScreen(
                 .fillMaxWidth()
                 .verticalScroll(scrollState)
                 .pointerInput(Unit) {
-                    detectTapGestures(onTap = {
-                        scrollMode = if (scrollMode == ScrollMode.IDLE) ScrollMode.COUNTDOWN else ScrollMode.IDLE
-                    })
+                    awaitEachGesture {
+                        // Observe the down event at the Initial pass so we detect every touch
+                        // (including the start of a manual drag-to-reposition) without
+                        // consuming it or interfering with the scrollable's own gesture handling.
+                        awaitFirstDown(pass = PointerEventPass.Initial)
+                        touchCount++
+                    }
                 }
                 .padding(top = 4.dp)
         ) {
@@ -930,6 +1136,56 @@ fun SongDetailScreen(
                     Text(text = line.ifEmpty { " " }, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
                 }
             }
+        }
+
+        Row(modifier = Modifier.padding(top = 8.dp)) {
+            Button(onClick = onBack) {
+                Text("Back")
+            }
+            Button(onClick = { onEdit(song) }, modifier = Modifier.padding(start = 8.dp)) {
+                Text("Edit")
+            }
+            val currentAudioFile = audioFile
+            if (currentAudioFile != null) {
+                Button(
+                    onClick = {
+                        val player = mediaPlayer
+                        when {
+                            player == null -> {
+                                mediaPlayer = MediaPlayer().apply {
+                                    setDataSource(currentAudioFile.absolutePath)
+                                    setOnCompletionListener { isPlayingAudio = false }
+                                    prepare()
+                                    start()
+                                }
+                                isPlayingAudio = true
+                            }
+                            isPlayingAudio -> {
+                                player.pause()
+                                isPlayingAudio = false
+                            }
+                            else -> {
+                                player.start()
+                                isPlayingAudio = true
+                            }
+                        }
+                    },
+                    modifier = Modifier.padding(start = 8.dp)
+                ) {
+                    Text(if (isPlayingAudio) "⏸ Pause" else "▶ Play")
+                }
+            } else {
+                Button(
+                    enabled = !isDownloading,
+                    onClick = { downloadFromInternet() },
+                    modifier = Modifier.padding(start = 8.dp)
+                ) {
+                    Text(if (isDownloading) "Downloading…" else "Download From Internet")
+                }
+            }
+        }
+        downloadStatusMessage?.let {
+            Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(top = 8.dp))
         }
     }
 }

@@ -1,25 +1,22 @@
-# Walkthrough - Consistently Black Background and White Text
+# Walkthrough - Hide Rockyokie from Main Menu
 
-I have updated the app's theme to ensure it always displays with a pure black background and white text, regardless of the device's system settings (Light/Dark mode) or Dynamic Color preferences.
+I have updated the main menu to hide the "Rockyokie" tile. This screen is still used internally by the "Kasem" (YouTube Search) flow, but it no longer appears as a top-level option that leads to an empty state.
 
 ## Changes Made
 
-### UI Theme
+### Main Activity
 
-#### [Theme.kt](file:///C:/dave/git/Songerizer/app/src/main/java/com/songerizer/ui/theme/Theme.kt)
+#### [MainActivity.kt](file:///C:/dave/git/Songerizer/app/src/main/java/com/songerizer/MainActivity.kt)
 
-- **Forced Dark Mode**: The `SongerizerTheme` now defaults `darkTheme` to `true`.
-- **Disabled Dynamic Color**: Set `dynamicColor` default to `false` to prevent Android 12+ system colors from overriding your preferred look.
-- **Pure Black Background**: Updated `DarkColorScheme` to use `Color.Black` for `background` and `surface` (the default Material 3 dark theme uses a dark grey).
-- **White Text**: Ensured `onBackground` and `onSurface` are set to `Color.White`.
+- **Added Visibility Control**: Added a `visible` property to the `MenuOption` enum.
+- **Hidden Rockyokie**: Set `visible = false` for `MenuOption.ROCKYOKIE`.
+- **Filtered Main Menu**: The `MainMenuScreen` now filters the `MenuOption.entries` to only display those marked as visible.
 
 ## Verification Results
 
 ### Automated Tests
-- Successfully ran `:app:assembleDebug` to confirm the code compiles correctly.
+- Successfully ran `:app:assembleDebug` to confirm the changes compile correctly.
 
 ### Manual Verification
-- Verified with a Compose Preview that the theme correctly applies a black background and white text.
-
-> [!TIP]
-> This change ensures that even on your Nexus tablet in light mode, the app will maintain the high-contrast look you prefer.
+- The "Rockyokie" tile is no longer visible on the main menu.
+- Navigating to "Kasem", searching, and selecting a result still successfully opens the `RockyokieScreen` for saving the song.

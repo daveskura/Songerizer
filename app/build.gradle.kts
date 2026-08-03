@@ -82,11 +82,27 @@ android {
         compose = true
         buildConfig = true
     }
+    packaging {
+        jniLibs {
+            // Einstein's vector search loads jniLibs/**/libsqlitevec.so from disk by path via
+            // SQLiteDatabase.loadExtension -- force real extraction to nativeLibraryDir at
+            // install time instead of the modern "load straight out of the APK" packaging,
+            // which doesn't give SQLite's extension loader a plain file path to open.
+            useLegacyPackaging = true
+        }
+    }
 }
 
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // On-device sentence embeddings for Einstein (all-MiniLM-L6-v2, see assets/minilm/).
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
+    // android.database.sqlite.SQLiteDatabase has no loadable-extension support at all, so
+    // Einstein's vector search (see EinsteinRepository) opens a second connection to songs.db
+    // through this SQLite build instead, which can load the sqlite-vec extension vendored
+    // under jniLibs/ to query the song_vectors table.
+    implementation("com.github.requery:sqlite-android:3.49.0")
     // Latest release, needed so YouTube stream/cipher parsing matches YouTube's current
     // format (older releases throw NPEs parsing itag data YouTube has since changed).
     // See the patchedNewPipeExtractorJar task above for why this isn't the plain Maven
