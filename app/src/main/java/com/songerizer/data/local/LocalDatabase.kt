@@ -38,7 +38,34 @@ class LocalDatabase(context: Context) {
             emptyList<SQLiteFunction>(),
             listOfNotNull(vectorExtension())
         )
-        SQLiteDatabase.openDatabase(config, null, DefaultDatabaseErrorHandler())
+        SQLiteDatabase.openDatabase(config, null, DefaultDatabaseErrorHandler()).also { ensurePlaylistSchema(it) }
+    }
+
+    // Playlists are app-managed data, not part of songs.db's seeded/pushed content, so the
+    // tables are created here (idempotently) rather than shipped in the asset -- that way they
+    // exist regardless of which songs.db a device happens to be running.
+    private fun ensurePlaylistSchema(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS playlists (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS playlist_songs (
+                playlist_id INTEGER NOT NULL,
+                song_id INTEGER NOT NULL,
+                position INTEGER NOT NULL DEFAULT 0,
+                added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (playlist_id, song_id)
+            )
+            """.trimIndent()
+        )
     }
 
     /** Resolves songs.db, seeding it from the bundled asset on first run, without opening it. */

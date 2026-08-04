@@ -44,9 +44,9 @@ class SongRepository(private val localDatabase: LocalDatabase) {
     /**
      * Inserts a new song, or if [originalTitle] (the title the song had when editing began,
      * null when creating fresh) already exists in the table, updates that row's title/capo/
-     * content in place instead. [artist] is only written when non-null -- Dylan's editor
-     * doesn't expose an artist field, so its calls leave artist/song_key/rank untouched on
-     * an update; Rockyokie's editor does have one, so it passes it explicitly.
+     * content in place instead. [artist] is only written when non-null -- callers that don't
+     * expose an artist field (currently none) can omit it to leave artist/song_key/rank
+     * untouched on an update.
      */
     suspend fun upsertSong(originalTitle: String?, title: String, artist: String? = null, capo: String, content: String) =
         withContext(Dispatchers.IO) {
