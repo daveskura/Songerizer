@@ -31,11 +31,18 @@ import sqlite3
 import numpy as np
 import sqlite_vec
 from sentence_transformers import SentenceTransformer
-from dotenv import load_dotenv
+from dotenv import load_dotenv, find_dotenv
 
-load_dotenv()
+# Resolved explicitly (rather than relying on cwd) so SQLITE_DB below resolves
+# next to the .env file no matter what directory this script is run from.
+_dotenv_path = find_dotenv()
+load_dotenv(_dotenv_path)
 
-SQLITE_DB_PATH = os.getenv("SQLITE_DB", "songs.db")
+_sqlite_db_raw = os.getenv("SQLITE_DB", "songs.db")
+if os.path.isabs(_sqlite_db_raw) or not _dotenv_path:
+    SQLITE_DB_PATH = _sqlite_db_raw
+else:
+    SQLITE_DB_PATH = os.path.join(os.path.dirname(_dotenv_path), _sqlite_db_raw)
 MODEL_NAME = "all-MiniLM-L6-v2"
 EMBED_DIM = 384
 CHUNK_SIZE_WORDS = 150

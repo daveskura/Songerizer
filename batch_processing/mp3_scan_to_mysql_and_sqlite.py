@@ -29,14 +29,17 @@ import sqlite3
 import mysql.connector
 from mutagen.mp3 import MP3
 from mutagen.id3 import ID3, ID3NoHeaderError
-from dotenv import load_dotenv
+from dotenv import load_dotenv, find_dotenv
 
 # ---- Set this to True if you want BPM/tempo detection (slower, requires librosa) ----
 DETECT_TEMPO = True
-FOLDER_TO_SCAN = '/dave/git/Songerizer/audio'
+FOLDER_TO_SCAN = '/dave/Guitarzan/static/audio'
 
-# Load environment variables from .env file
-load_dotenv()
+# Load environment variables from .env file. Resolved explicitly (rather than
+# relying on cwd) so SQLITE_DB below resolves next to the .env file no matter
+# what directory this script is run from.
+_dotenv_path = find_dotenv()
+load_dotenv(_dotenv_path)
 
 # MySQL connection config from environment
 DB_CONFIG = {
@@ -46,8 +49,14 @@ DB_CONFIG = {
 	"database": os.getenv("MYSQL_DATABASE"),
 }
 
-# Path to the SQLite database that should mirror the MySQL table
-SQLITE_DB_PATH = os.getenv("SQLITE_DB", "songs.db")
+# Path to the SQLite database that should mirror the MySQL table. SQLITE_DB in
+# .env is a relative filename, so resolve it against the .env file's directory
+# rather than the current working directory.
+_sqlite_db_raw = os.getenv("SQLITE_DB", "songs.db")
+if os.path.isabs(_sqlite_db_raw) or not _dotenv_path:
+	SQLITE_DB_PATH = _sqlite_db_raw
+else:
+	SQLITE_DB_PATH = os.path.join(os.path.dirname(_dotenv_path), _sqlite_db_raw)
 
 
 CREATE_TABLE_SQL = """
