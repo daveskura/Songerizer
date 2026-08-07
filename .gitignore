@@ -3,3 +3,4 @@
 songerizer.ddl
 local.properties
 *.mp3
+batch_processing/.venv/
