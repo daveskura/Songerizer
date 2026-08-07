@@ -135,7 +135,7 @@ private enum class MenuOption(
     ABOUT("About", R.drawable.menu_about)
 }
 
-@Composable1
+@Composable
 fun SongerizerApp(
     songRepository: SongRepository,
     statsRepository: StatsRepository,
