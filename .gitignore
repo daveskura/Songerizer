@@ -1,3 +1,5 @@
 
 .env
 songerizer.ddl
+local.properties
+*.mp3

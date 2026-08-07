@@ -1,7 +1,12 @@
 package com.songerizer.data.local
 
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
+import io.requery.android.database.DefaultDatabaseErrorHandler
+import io.requery.android.database.sqlite.SQLiteCustomExtension
+import io.requery.android.database.sqlite.SQLiteCustomFunction
+import io.requery.android.database.sqlite.SQLiteDatabase
+import io.requery.android.database.sqlite.SQLiteDatabaseConfiguration
+import io.requery.android.database.sqlite.SQLiteFunction
 import java.io.File
 import java.io.FileOutputStream
 
@@ -13,17 +18,72 @@ private const val DB_NAME = "songs.db"
  * bundled asset on first run. Updating the data on a deployed device is then
  * just `adb push songs.db` to that path followed by relaunching the app --
  * no reinstall needed.
+ *
+ * Uses requery's sqlite-android build rather than the stock
+ * android.database.sqlite.SQLiteDatabase: the framework SQLite has no loadable-extension
+ * support at all (needed to query song_vectors via the vendored sqlite-vec extension, see
+ * jniLibs/) and on some older OS builds (e.g. Android 7.1, API 25) its bundled SQLite lacks
+ * FTS5, which songs_fts's sync triggers (batch_processing/setup_fts_search.py) need on every
+ * write to the songs table.
  */
 class LocalDatabase(context: Context) {
 
     private val appContext = context.applicationContext
 
     val database: SQLiteDatabase by lazy {
+        val config = SQLiteDatabaseConfiguration(
+            ensureDbFile().absolutePath,
+            SQLiteDatabase.CREATE_IF_NECESSARY or SQLiteDatabase.OPEN_READWRITE,
+            emptyList<SQLiteCustomFunction>(),
+            emptyList<SQLiteFunction>(),
+            listOfNotNull(vectorExtension())
+        )
+        SQLiteDatabase.openDatabase(config, null, DefaultDatabaseErrorHandler()).also { ensurePlaylistSchema(it) }
+    }
+
+    // Playlists are app-managed data, not part of songs.db's seeded/pushed content, so the
+    // tables are created here (idempotently) rather than shipped in the asset -- that way they
+    // exist regardless of which songs.db a device happens to be running.
+    private fun ensurePlaylistSchema(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS playlists (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS playlist_songs (
+                playlist_id INTEGER NOT NULL,
+                song_id INTEGER NOT NULL,
+                position INTEGER NOT NULL DEFAULT 0,
+                added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (playlist_id, song_id)
+            )
+            """.trimIndent()
+        )
+    }
+
+    /** Resolves songs.db, seeding it from the bundled asset on first run, without opening it. */
+    fun ensureDbFile(): File {
         val dbFile = resolveDbFile()
         if (!dbFile.exists()) {
             copyFromAssets(dbFile)
         }
-        SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        return dbFile
+    }
+
+    // Missing on emulator/CI setups without the ABI-specific jniLibs bundled -- Einstein's
+    // vector search just won't work there, but the rest of the app (Simon, Dylan, etc.)
+    // shouldn't be taken down by that.
+    private fun vectorExtension(): SQLiteCustomExtension? {
+        val libFile = File(appContext.applicationInfo.nativeLibraryDir, "libsqlitevec.so")
+        if (!libFile.exists()) return null
+        return SQLiteCustomExtension(libFile.absolutePath, "sqlite3_vec_init")
     }
 
     private fun resolveDbFile(): File {
