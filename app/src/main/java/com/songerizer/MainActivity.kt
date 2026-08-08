@@ -1,12 +1,17 @@
 package com.songerizer
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -37,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
@@ -70,10 +76,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import com.songerizer.data.local.LocalDatabase
 import com.songerizer.data.local.audioFileFor
 import com.songerizer.data.local.findAudioFile
+import com.songerizer.data.local.recordingSlots
 import com.songerizer.data.model.Playlist
 import com.songerizer.data.model.Song
 import com.songerizer.data.remote.YouTubeSearchResult
@@ -90,6 +98,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -185,6 +194,11 @@ fun SongerizerApp(
             modifier = modifier
         )
         MenuOption.ROCKYOKIE -> RockyokieScreen(
+            songRepository = songRepository,
+            onBack = { currentScreen = null },
+            modifier = modifier
+        )
+        MenuOption.RECORDING_STUDIO -> RecordingStudioScreen(
             songRepository = songRepository,
             onBack = { currentScreen = null },
             modifier = modifier
@@ -1739,6 +1753,377 @@ fun SongDetailScreen(
         }
         downloadStatusMessage?.let {
             Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(top = 8.dp))
+        }
+    }
+}
+
+@Composable
+fun RecordingStudioScreen(
+    songRepository: SongRepository,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var selectedSong by remember { mutableStateOf<Song?>(null) }
+    val song = selectedSong
+
+    if (song == null) {
+        RecordingSongPickerScreen(
+            songRepository = songRepository,
+            onSongSelected = { selectedSong = it },
+            onBack = onBack,
+            modifier = modifier
+        )
+    } else {
+        RecordingSessionScreen(
+            song = song,
+            onBack = { selectedSong = null },
+            modifier = modifier
+        )
+    }
+}
+
+@Composable
+private fun RecordingSongPickerScreen(
+    songRepository: SongRepository,
+    onSongSelected: (Song) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var songs by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var searchText by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        songs = songRepository.getAllSongs("title")
+    }
+
+    val filteredSongs = remember(songs, searchText) {
+        if (searchText.isBlank()) {
+            songs
+        } else {
+            songs.filter {
+                it.title.contains(searchText, ignoreCase = true) ||
+                    it.artist.contains(searchText, ignoreCase = true)
+            }
+        }
+    }
+
+    Column(modifier = modifier.fillMaxHeight()) {
+        Text(
+            text = "Recording Studio",
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+        Text(text = "Pick a song to record", fontSize = 16.sp, modifier = Modifier.padding(bottom = 8.dp))
+        OutlinedTextField(
+            value = searchText,
+            onValueChange = { searchText = it },
+            label = { Text("Search songs") },
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+        )
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            items(filteredSongs) { song ->
+                Text(
+                    text = "${song.title} — ${song.artist}",
+                    fontSize = 19.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSongSelected(song) }
+                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                )
+                HorizontalDivider()
+            }
+            if (filteredSongs.isEmpty()) {
+                item { Text("----------------", fontSize = 21.sp) }
+            }
+        }
+        Button(onClick = onBack, modifier = Modifier.padding(top = 8.dp)) {
+            Text("Back")
+        }
+    }
+}
+
+private enum class RecordingState { IDLE, RECORDING, STOPPED }
+
+@Composable
+private fun RecordingSessionScreen(
+    song: Song,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scrollState = rememberScrollState()
+    var scrollMode by remember { mutableStateOf(ScrollMode.IDLE) }
+    var countdownSeconds by remember { mutableStateOf(0) }
+    var touchCount by remember { mutableStateOf(0) }
+    val density = LocalDensity.current
+
+    var hasMicPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> hasMicPermission = granted }
+
+    LaunchedEffect(Unit) {
+        if (!hasMicPermission) permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    var recordingState by remember(song.id) { mutableStateOf(RecordingState.IDLE) }
+    var recorder by remember(song.id) { mutableStateOf<MediaRecorder?>(null) }
+    val tempFile = remember(song.id) { File(context.cacheDir, "recording_studio_temp.m4a") }
+    var statusMessage by remember(song.id) { mutableStateOf<String?>(null) }
+    var slotFiles by remember(song.id) { mutableStateOf(recordingSlots(context, song.title)) }
+    var showSaveDialog by remember { mutableStateOf(false) }
+    var playingSlot by remember(song.id) { mutableStateOf<File?>(null) }
+    var slotPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
+
+    fun stopSlotPlayback() {
+        slotPlayer?.release()
+        slotPlayer = null
+        playingSlot = null
+    }
+
+    DisposableEffect(song.id) {
+        onDispose {
+            try {
+                recorder?.stop()
+            } catch (_: Exception) {
+            }
+            recorder?.release()
+            slotPlayer?.release()
+        }
+    }
+
+    fun startRecording() {
+        stopSlotPlayback()
+        statusMessage = null
+        try {
+            tempFile.parentFile?.mkdirs()
+            @Suppress("DEPRECATION")
+            recorder = MediaRecorder().apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setOutputFile(tempFile.absolutePath)
+                prepare()
+                start()
+            }
+            recordingState = RecordingState.RECORDING
+        } catch (e: Exception) {
+            statusMessage = "Couldn't start recording: ${e.message}"
+            recorder?.release()
+            recorder = null
+        }
+    }
+
+    fun stopRecording() {
+        try {
+            recorder?.stop()
+            recordingState = RecordingState.STOPPED
+        } catch (e: Exception) {
+            statusMessage = "Recording failed: ${e.message}"
+            recordingState = RecordingState.IDLE
+        } finally {
+            recorder?.release()
+            recorder = null
+        }
+    }
+
+    fun saveToSlot(slot: File) {
+        slot.parentFile?.mkdirs()
+        tempFile.copyTo(slot, overwrite = true)
+        tempFile.delete()
+        recordingState = RecordingState.IDLE
+        showSaveDialog = false
+        statusMessage = "Saved to ${slot.name}."
+        slotFiles = recordingSlots(context, song.title)
+    }
+
+    LaunchedEffect(touchCount) {
+        if (touchCount == 0) return@LaunchedEffect
+
+        scrollMode = ScrollMode.COUNTDOWN
+        for (secondsLeft in AUTO_SCROLL_COUNTDOWN_SECONDS downTo 1) {
+            countdownSeconds = secondsLeft
+            delay(1000)
+        }
+
+        scrollMode = ScrollMode.SCROLLING
+        val pixelsPerTick = with(density) { AUTO_SCROLL_DP_PER_SEC.dp.toPx() } * (AUTO_SCROLL_TICK_MS / 1000f)
+        while (true) {
+            delay(AUTO_SCROLL_TICK_MS)
+            if (scrollState.value >= scrollState.maxValue) break
+            scrollState.scrollBy(pixelsPerTick)
+        }
+        scrollMode = ScrollMode.IDLE
+    }
+
+    if (showSaveDialog) {
+        AlertDialog(
+            onDismissRequest = { showSaveDialog = false },
+            title = { Text("Save recording") },
+            text = {
+                Column {
+                    slotFiles.forEachIndexed { index, slot ->
+                        Text(
+                            text = "Slot ${index + 1}${if (slot.exists()) " (overwrite existing)" else " (empty)"}",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { saveToSlot(slot) }
+                                .padding(vertical = 12.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showSaveDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    Column(modifier = modifier.fillMaxHeight()) {
+        Text(
+            text = "Recording Studio",
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+        Text(text = "${song.title} — ${song.artist}", fontSize = 16.sp, modifier = Modifier.padding(bottom = 8.dp))
+
+        if (!hasMicPermission) {
+            Text(
+                text = "Microphone permission is required to record.",
+                color = Color(0xFFE57373),
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+        }
+
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .weight(0.35f)
+                    .fillMaxHeight()
+                    .padding(end = 8.dp)
+            ) {
+                Text(
+                    text = "RECORD CONTROLS",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                Button(
+                    onClick = { startRecording() },
+                    enabled = hasMicPermission && recordingState != RecordingState.RECORDING && slotFiles.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935)),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                ) {
+                    Text(if (recordingState == RecordingState.RECORDING) "● Recording…" else "● Record")
+                }
+                Button(
+                    onClick = { stopRecording() },
+                    enabled = recordingState == RecordingState.RECORDING,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                ) {
+                    Text("■ Stop")
+                }
+                Button(
+                    onClick = { showSaveDialog = true },
+                    enabled = recordingState == RecordingState.STOPPED,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                ) {
+                    Text("Save Audio + Lyrics")
+                }
+                statusMessage?.let {
+                    Text(text = it, color = Color(0xFF64B5F6), fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                Text(
+                    text = "SAVED RECORDINGS",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                slotFiles.forEachIndexed { index, slot ->
+                    if (slot.exists()) {
+                        Button(
+                            onClick = {
+                                if (playingSlot == slot) {
+                                    stopSlotPlayback()
+                                } else {
+                                    stopSlotPlayback()
+                                    slotPlayer = MediaPlayer().apply {
+                                        setDataSource(slot.absolutePath)
+                                        setOnCompletionListener { stopSlotPlayback() }
+                                        prepare()
+                                        start()
+                                    }
+                                    playingSlot = slot
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                        ) {
+                            Text(if (playingSlot == slot) "⏸ Slot ${index + 1}" else "▶ Slot ${index + 1}")
+                        }
+                    } else {
+                        Text(text = "Slot ${index + 1}: empty", fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.weight(0.65f).fillMaxHeight()) {
+                Text(
+                    text = "SONG CHORDS & LYRICS",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                when (scrollMode) {
+                    ScrollMode.COUNTDOWN -> Text(
+                        text = "Auto-scroll starting in $countdownSeconds…",
+                        color = Color(0xFF64B5F6),
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                    ScrollMode.SCROLLING -> Text(
+                        text = "▶ Auto-scrolling",
+                        color = Color(0xFF64B5F6),
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                    ScrollMode.IDLE -> {}
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(pass = PointerEventPass.Initial)
+                                touchCount++
+                            }
+                        }
+                        .padding(top = 4.dp)
+                ) {
+                    song.content.lines().forEach { rawLine ->
+                        if (rawLine.contains(Regex("""\[[^]]+]"""))) {
+                            ChordLine(rawLine)
+                        } else {
+                            val line = normalizeWhitespace(rawLine).trim()
+                            Text(text = line.ifEmpty { " " }, fontSize = 16.sp, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+                }
+            }
+        }
+
+        Button(onClick = onBack, modifier = Modifier.padding(top = 8.dp)) {
+            Text("Back")
         }
     }
 }
