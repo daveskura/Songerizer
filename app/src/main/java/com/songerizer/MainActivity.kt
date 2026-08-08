@@ -1880,11 +1880,33 @@ private fun RecordingSessionScreen(
     var showSaveDialog by remember { mutableStateOf(false) }
     var playingSlot by remember(song.id) { mutableStateOf<File?>(null) }
     var slotPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
+    val trackFile = remember(song.id) { findAudioFile(context, song.title) }
+    var trackPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
+    var isTrackPlaying by remember(song.id) { mutableStateOf(false) }
 
     fun stopSlotPlayback() {
         slotPlayer?.release()
         slotPlayer = null
         playingSlot = null
+    }
+
+    fun stopTrackPlayback() {
+        trackPlayer?.release()
+        trackPlayer = null
+        isTrackPlaying = false
+    }
+
+    fun playTrackPlayback() {
+        val file = trackFile ?: return
+        stopSlotPlayback()
+        stopTrackPlayback()
+        trackPlayer = MediaPlayer().apply {
+            setDataSource(file.absolutePath)
+            setOnCompletionListener { stopTrackPlayback() }
+            prepare()
+            start()
+        }
+        isTrackPlaying = true
     }
 
     DisposableEffect(song.id) {
@@ -1895,6 +1917,7 @@ private fun RecordingSessionScreen(
             }
             recorder?.release()
             slotPlayer?.release()
+            trackPlayer?.release()
         }
     }
 
@@ -2043,6 +2066,43 @@ private fun RecordingSessionScreen(
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 Text(
+                    text = "BACKING TRACK",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                if (trackFile == null) {
+                    Text(
+                        text = "No backing track found for this song.",
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                } else {
+                    Button(
+                        onClick = { playTrackPlayback() },
+                        enabled = !isTrackPlaying,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    ) {
+                        Text(if (isTrackPlaying) "▶ Playing…" else "▶ Play")
+                    }
+                    Button(
+                        onClick = { stopTrackPlayback() },
+                        enabled = isTrackPlaying,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    ) {
+                        Text("■ Stop")
+                    }
+                    Button(
+                        onClick = { playTrackPlayback() },
+                        enabled = isTrackPlaying,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    ) {
+                        Text("⟲ Restart")
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                Text(
                     text = "SAVED RECORDINGS",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
@@ -2056,6 +2116,7 @@ private fun RecordingSessionScreen(
                                     stopSlotPlayback()
                                 } else {
                                     stopSlotPlayback()
+                                    stopTrackPlayback()
                                     slotPlayer = MediaPlayer().apply {
                                         setDataSource(slot.absolutePath)
                                         setOnCompletionListener { stopSlotPlayback() }
