@@ -4,6 +4,11 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Bundle
@@ -99,6 +104,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.ByteOrder
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -1845,6 +1851,165 @@ private fun RecordingSongPickerScreen(
 
 private enum class RecordingState { IDLE, RECORDING, STOPPED }
 
+// Applied on top of VOICE_COMMUNICATION's automatic gain control, since the raw mic level
+// on most devices is still faint for a phone held at arm's length during a recording take.
+private const val RECORDING_GAIN_BOOST = 4.0f
+
+/**
+ * Decodes [input] (an AAC/m4a file), multiplies every PCM sample by [gain] (clamped to avoid
+ * wraparound), and re-encodes the result to [output] as AAC/m4a.
+ */
+private fun boostAudioGain(input: File, output: File, gain: Float) {
+    val extractor = MediaExtractor()
+    extractor.setDataSource(input.absolutePath)
+
+    var trackIndex = -1
+    var inputFormat: MediaFormat? = null
+    for (i in 0 until extractor.trackCount) {
+        val format = extractor.getTrackFormat(i)
+        val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+        if (mime.startsWith("audio/")) {
+            trackIndex = i
+            inputFormat = format
+            break
+        }
+    }
+    val format = inputFormat ?: run {
+        extractor.release()
+        input.copyTo(output, overwrite = true)
+        return
+    }
+    extractor.selectTrack(trackIndex)
+
+    val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+    val channelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+
+    val decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+    decoder.configure(format, null, null, 0)
+    decoder.start()
+
+    val encoderFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channelCount).apply {
+        setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+        setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
+    }
+    val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+    encoder.configure(encoderFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+    encoder.start()
+
+    val muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+    var muxerTrackIndex = -1
+    var muxerStarted = false
+
+    val bufferInfo = MediaCodec.BufferInfo()
+    var extractorDone = false
+    var decoderDone = false
+    var encoderDone = false
+
+    while (!encoderDone) {
+        if (!extractorDone) {
+            val inIndex = decoder.dequeueInputBuffer(10_000)
+            if (inIndex >= 0) {
+                val buffer = decoder.getInputBuffer(inIndex)!!
+                val sampleSize = extractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) {
+                    decoder.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    extractorDone = true
+                } else {
+                    decoder.queueInputBuffer(inIndex, 0, sampleSize, extractor.sampleTime, 0)
+                    extractor.advance()
+                }
+            }
+        }
+
+        if (!decoderDone) {
+            var draining = true
+            while (draining) {
+                val outIndex = decoder.dequeueOutputBuffer(bufferInfo, 10_000)
+                if (outIndex < 0) {
+                    draining = false
+                    continue
+                }
+                val outBuffer = decoder.getOutputBuffer(outIndex)!!
+                val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+
+                if (bufferInfo.size > 0) {
+                    outBuffer.position(bufferInfo.offset)
+                    outBuffer.limit(bufferInfo.offset + bufferInfo.size)
+                    outBuffer.order(ByteOrder.LITTLE_ENDIAN)
+                    val shortBuffer = outBuffer.asShortBuffer()
+                    for (i in 0 until shortBuffer.remaining()) {
+                        val boosted = (shortBuffer.get(i) * gain).toInt()
+                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                        shortBuffer.put(i, boosted.toShort())
+                    }
+
+                    val encInIndex = encoder.dequeueInputBuffer(10_000)
+                    if (encInIndex >= 0) {
+                        val encInBuffer = encoder.getInputBuffer(encInIndex)!!
+                        encInBuffer.clear()
+                        outBuffer.position(bufferInfo.offset)
+                        outBuffer.limit(bufferInfo.offset + bufferInfo.size)
+                        encInBuffer.put(outBuffer)
+                        encoder.queueInputBuffer(
+                            encInIndex, 0, bufferInfo.size, bufferInfo.presentationTimeUs,
+                            if (isEos) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
+                        )
+                    }
+                } else if (isEos) {
+                    val encInIndex = encoder.dequeueInputBuffer(10_000)
+                    if (encInIndex >= 0) {
+                        encoder.queueInputBuffer(encInIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    }
+                }
+
+                decoder.releaseOutputBuffer(outIndex, false)
+                if (isEos) {
+                    decoderDone = true
+                    draining = false
+                }
+            }
+        }
+
+        var draining = true
+        while (draining) {
+            val outIndex = encoder.dequeueOutputBuffer(bufferInfo, 10_000)
+            when {
+                outIndex >= 0 -> {
+                    val encodedData = encoder.getOutputBuffer(outIndex)!!
+                    val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                    if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+                        bufferInfo.size = 0
+                    }
+                    if (bufferInfo.size > 0 && muxerStarted) {
+                        encodedData.position(bufferInfo.offset)
+                        encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                        muxer.writeSampleData(muxerTrackIndex, encodedData, bufferInfo)
+                    }
+                    encoder.releaseOutputBuffer(outIndex, false)
+                    if (isEos) {
+                        encoderDone = true
+                        draining = false
+                    }
+                }
+                outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    muxerTrackIndex = muxer.addTrack(encoder.outputFormat)
+                    muxer.start()
+                    muxerStarted = true
+                }
+                else -> draining = false
+            }
+        }
+    }
+
+    decoder.stop()
+    decoder.release()
+    encoder.stop()
+    encoder.release()
+    muxer.stop()
+    muxer.release()
+    extractor.release()
+}
+
 @Composable
 private fun RecordingSessionScreen(
     song: Song,
@@ -1857,6 +2022,7 @@ private fun RecordingSessionScreen(
     var countdownSeconds by remember { mutableStateOf(0) }
     var touchCount by remember { mutableStateOf(0) }
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
 
     var hasMicPermission by remember {
         mutableStateOf(
@@ -1880,9 +2046,14 @@ private fun RecordingSessionScreen(
     var showSaveDialog by remember { mutableStateOf(false) }
     var playingSlot by remember(song.id) { mutableStateOf<File?>(null) }
     var slotPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
-    val trackFile = remember(song.id) { findAudioFile(context, song.title) }
+    var trackFile by remember(song.id) { mutableStateOf(findAudioFile(context, song.title)) }
     var trackPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
     var isTrackPlaying by remember(song.id) { mutableStateOf(false) }
+
+    var backingRecordingState by remember(song.id) { mutableStateOf(RecordingState.IDLE) }
+    var backingRecorder by remember(song.id) { mutableStateOf<MediaRecorder?>(null) }
+    val backingTempFile = remember(song.id) { File(context.cacheDir, "recording_studio_backing_temp.m4a") }
+    var backingStatusMessage by remember(song.id) { mutableStateOf<String?>(null) }
 
     fun stopSlotPlayback() {
         slotPlayer?.release()
@@ -1916,6 +2087,11 @@ private fun RecordingSessionScreen(
             } catch (_: Exception) {
             }
             recorder?.release()
+            try {
+                backingRecorder?.stop()
+            } catch (_: Exception) {
+            }
+            backingRecorder?.release()
             slotPlayer?.release()
             trackPlayer?.release()
         }
@@ -1923,11 +2099,15 @@ private fun RecordingSessionScreen(
 
     fun startRecording() {
         stopSlotPlayback()
+        stopTrackPlayback()
         statusMessage = null
         try {
             tempFile.parentFile?.mkdirs()
             @Suppress("DEPRECATION")
             recorder = MediaRecorder().apply {
+                // Plain MIC, not VOICE_COMMUNICATION: the latter targets VoIP/telephony audio
+                // paths and crashes on many tablets whose audio HAL doesn't support it. Gain is
+                // boosted in post via boostAudioGain() instead of relying on the source's AGC.
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
@@ -1958,12 +2138,85 @@ private fun RecordingSessionScreen(
 
     fun saveToSlot(slot: File) {
         slot.parentFile?.mkdirs()
-        tempFile.copyTo(slot, overwrite = true)
-        tempFile.delete()
-        recordingState = RecordingState.IDLE
         showSaveDialog = false
-        statusMessage = "Saved to ${slot.name}."
-        slotFiles = recordingSlots(context, song.title)
+        statusMessage = "Saving..."
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                try {
+                    boostAudioGain(tempFile, slot, RECORDING_GAIN_BOOST)
+                } catch (_: Exception) {
+                    tempFile.copyTo(slot, overwrite = true)
+                }
+            }
+            tempFile.delete()
+            recordingState = RecordingState.IDLE
+            statusMessage = "Saved to ${slot.name}."
+            slotFiles = recordingSlots(context, song.title)
+        }
+    }
+
+    fun startBackingRecording() {
+        stopSlotPlayback()
+        stopTrackPlayback()
+        backingStatusMessage = null
+        try {
+            backingTempFile.parentFile?.mkdirs()
+            @Suppress("DEPRECATION")
+            backingRecorder = MediaRecorder().apply {
+                // Plain MIC, not VOICE_COMMUNICATION: the latter targets VoIP/telephony audio
+                // paths and crashes on many tablets whose audio HAL doesn't support it. Gain is
+                // boosted in post via boostAudioGain() instead of relying on the source's AGC.
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setOutputFile(backingTempFile.absolutePath)
+                prepare()
+                start()
+            }
+            backingRecordingState = RecordingState.RECORDING
+        } catch (e: Exception) {
+            backingStatusMessage = "Couldn't start recording: ${e.message}"
+            backingRecorder?.release()
+            backingRecorder = null
+        }
+    }
+
+    fun stopBackingRecording() {
+        try {
+            backingRecorder?.stop()
+            backingRecordingState = RecordingState.STOPPED
+        } catch (e: Exception) {
+            backingStatusMessage = "Recording failed: ${e.message}"
+            backingRecordingState = RecordingState.IDLE
+        } finally {
+            backingRecorder?.release()
+            backingRecorder = null
+        }
+    }
+
+    fun saveBackingTrack() {
+        val destination = audioFileFor(context, song.title) ?: return
+        destination.parentFile?.mkdirs()
+        backingStatusMessage = "Saving..."
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                try {
+                    boostAudioGain(backingTempFile, destination, RECORDING_GAIN_BOOST)
+                } catch (_: Exception) {
+                    backingTempFile.copyTo(destination, overwrite = true)
+                }
+            }
+            backingTempFile.delete()
+            backingRecordingState = RecordingState.IDLE
+            backingStatusMessage = "Backing track saved."
+            trackFile = findAudioFile(context, song.title)
+        }
+    }
+
+    fun discardBackingRecording() {
+        backingTempFile.delete()
+        backingRecordingState = RecordingState.IDLE
+        backingStatusMessage = null
     }
 
     LaunchedEffect(touchCount) {
@@ -2040,7 +2293,8 @@ private fun RecordingSessionScreen(
                 )
                 Button(
                     onClick = { startRecording() },
-                    enabled = hasMicPermission && recordingState != RecordingState.RECORDING && slotFiles.isNotEmpty(),
+                    enabled = hasMicPermission && recordingState != RecordingState.RECORDING &&
+                        backingRecordingState != RecordingState.RECORDING && slotFiles.isNotEmpty(),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935)),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                 ) {
@@ -2099,6 +2353,45 @@ private fun RecordingSessionScreen(
                     ) {
                         Text("⟲ Restart")
                     }
+                }
+
+                Text(
+                    text = if (trackFile == null) "Record your own backing track:" else "Record a new backing track:",
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
+                )
+                Button(
+                    onClick = { startBackingRecording() },
+                    enabled = hasMicPermission && backingRecordingState != RecordingState.RECORDING &&
+                        recordingState != RecordingState.RECORDING,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935)),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                ) {
+                    Text(if (backingRecordingState == RecordingState.RECORDING) "● Recording…" else "● Record Backing Track")
+                }
+                Button(
+                    onClick = { stopBackingRecording() },
+                    enabled = backingRecordingState == RecordingState.RECORDING,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                ) {
+                    Text("■ Stop")
+                }
+                if (backingRecordingState == RecordingState.STOPPED) {
+                    Button(
+                        onClick = { saveBackingTrack() },
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    ) {
+                        Text(if (trackFile == null) "Save Backing Track" else "Save (Replace Existing)")
+                    }
+                    Button(
+                        onClick = { discardBackingRecording() },
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    ) {
+                        Text("Discard")
+                    }
+                }
+                backingStatusMessage?.let {
+                    Text(text = it, color = Color(0xFF64B5F6), fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
                 }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
