@@ -29,7 +29,10 @@ tables, android_metadata) that this script does not sync into MySQL: they're
 derived from `songs` and regenerated on the tablet, or (android_metadata)
 just Android's locale table. Rather than picking those apart, the whole
 songs.db pulled from the tablet is saved as-is to SONGS_DB_BACKUP_DIR below,
-so that data isn't lost even though it isn't synced into MySQL.
+so that data isn't lost even though it isn't synced into MySQL. It's also
+copied over REPO_SONGS_DB_PATH (the songs.db checked into the repo root) -
+note that file is tracked in git, so this will show up as a modification in
+`git status` after every sync.
 
 How it finds the tablet:
     Uses adb (Android Debug Bridge) rather than a USB file-transfer (MTP)
@@ -90,6 +93,8 @@ REMOTE_AUDIO_DIR = f"{REMOTE_FILES_DIR}/audio"
 AUDIO_DEST_DIR = "/dave/Guitarzan/static/audio"
 SONGS_DB_BACKUP_DIR = "/dave/Guitarzan/songs_db_backups"
 SONGS_DB_BACKUPS_TO_KEEP = 30
+REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO_SONGS_DB_PATH = os.path.join(REPO_DIR, "songs.db")
 
 load_dotenv()
 
@@ -262,6 +267,19 @@ def backup_songs_db(local_db_path, dry_run):
     )
     for stale in backups[:-SONGS_DB_BACKUPS_TO_KEEP]:
         os.remove(os.path.join(SONGS_DB_BACKUP_DIR, stale))
+
+
+def update_repo_songs_db_copy(local_db_path, dry_run):
+    """Also overwrite the songs.db checked into the repo root with the
+    tablet's copy, so it's available locally without digging through
+    SONGS_DB_BACKUP_DIR. Note: this file is tracked in git, so this will
+    show up as a modification in `git status` after every sync."""
+    if dry_run:
+        print(f"  [dry-run] would copy songs.db to {REPO_SONGS_DB_PATH}")
+        return
+
+    shutil.copy2(local_db_path, REPO_SONGS_DB_PATH)
+    print(f"  Copied songs.db to {REPO_SONGS_DB_PATH}")
 
 
 def load_tablet_songs(local_db_path):
@@ -472,8 +490,11 @@ def sync_playlists_mysql(playlists, dry_run):
     cur.execute("SELECT title, id FROM songs")
     title_to_id = dict(cur.fetchall())
 
-    cur.execute("SELECT name FROM playlists")
-    mysql_names = {row[0] for row in cur.fetchall()}
+    try:
+        cur.execute("SELECT name FROM playlists")
+        mysql_names = {row[0] for row in cur.fetchall()}
+    except mysql.connector.errors.ProgrammingError:
+        mysql_names = set()  # table doesn't exist yet (e.g. first-ever --dry-run)
     tablet_names = {p["name"] for p in playlists}
 
     synced = 0
@@ -599,6 +620,7 @@ def main():
     local_db_path = copy_songs_db_locally(adb_path, serial)
 
     backup_songs_db(local_db_path, args.dry_run)
+    update_repo_songs_db_copy(local_db_path, args.dry_run)
 
     songs = load_tablet_songs(local_db_path)
     playlists = load_tablet_playlists(local_db_path)
