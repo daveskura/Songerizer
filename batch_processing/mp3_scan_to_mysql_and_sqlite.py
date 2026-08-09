@@ -16,11 +16,11 @@ Requirements:
 Usage:
 	update FOLDER_TO_SCAN = /dave/git/Songerizer/audio
 	update SQLITE_DB_PATH to point at your songs.db (or set SQLITE_DB_PATH env var)
-	python init_mp3_scan_to_MP3.py
+	python mp3_scan_to_mysql_and_sqlite.py
 
 	# To force re-scanning of ALL files (e.g. re-run tempo detection on
 	# everything), pass --force:
-	python init_mp3_scan_to_MP3.py --force
+	python mp3_scan_to_mysql_and_sqlite.py --force
 """
 
 import os

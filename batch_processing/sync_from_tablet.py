@@ -9,6 +9,28 @@ both databases); rows that only exist in MySQL are left untouched (not
 deleted) and just reported at the end. Every MP3 the tablet has overwrites
 the matching file in static/audio.
 
+Playlists are synced the same way: every tablet playlist overwrites the
+matching MySQL playlist (matched by name), with its songs resolved to MySQL
+song_ids by title. Playlists that only exist in MySQL are left untouched, not
+deleted. The playlists/playlist_songs tables don't previously exist in MySQL
+(there's an unrelated `sets` table there already) - this script creates them.
+
+mp3_files is synced too, upserted into MySQL matched by filepath (its unique
+key) - same write mp3_scan_to_mysql_and_sqlite.py itself does, since that
+script is what originally populated both MySQL's mp3_files and the songs.db
+that got pushed to the tablet (see initdb.md), so the two use the same
+filepaths. Note this table isn't tablet-edited like songs/playlists though:
+the tablet's copy is only as fresh as whatever songs.db was last pushed to
+it, so this can't discover files scanned directly on the server since then -
+re-run mp3_scan_to_mysql_and_sqlite.py for that.
+
+songs.db also has other tables (the song_vectors/songs_fts search-index
+tables, android_metadata) that this script does not sync into MySQL: they're
+derived from `songs` and regenerated on the tablet, or (android_metadata)
+just Android's locale table. Rather than picking those apart, the whole
+songs.db pulled from the tablet is saved as-is to SONGS_DB_BACKUP_DIR below,
+so that data isn't lost even though it isn't synced into MySQL.
+
 How it finds the tablet:
     Uses adb (Android Debug Bridge) rather than a USB file-transfer (MTP)
     mount - MTP's on-device index can lag behind the real filesystem (a file
@@ -51,6 +73,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 
 import mysql.connector
 from dotenv import load_dotenv
@@ -65,6 +88,8 @@ APP_PACKAGE = "com.songerizer"
 REMOTE_FILES_DIR = f"/sdcard/Android/data/{APP_PACKAGE}/files"
 REMOTE_AUDIO_DIR = f"{REMOTE_FILES_DIR}/audio"
 AUDIO_DEST_DIR = "/dave/Guitarzan/static/audio"
+SONGS_DB_BACKUP_DIR = "/dave/Guitarzan/songs_db_backups"
+SONGS_DB_BACKUPS_TO_KEEP = 30
 
 load_dotenv()
 
@@ -214,6 +239,31 @@ def copy_songs_db_locally(adb_path, serial):
     return dst_db
 
 
+def backup_songs_db(local_db_path, dry_run):
+    """Save the whole songs.db pulled from the tablet - including the tables
+    this script doesn't sync into MySQL (the search-index tables,
+    android_metadata) - so that data isn't lost even though only `songs`,
+    `playlists`/`playlist_songs`, and `mp3_files` make it into MySQL. Keeps
+    only the most recent SONGS_DB_BACKUPS_TO_KEEP backups."""
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    dest_path = os.path.join(SONGS_DB_BACKUP_DIR, f"songs_{timestamp}.db")
+
+    if dry_run:
+        print(f"  [dry-run] would back up songs.db to {dest_path}")
+        return
+
+    os.makedirs(SONGS_DB_BACKUP_DIR, exist_ok=True)
+    shutil.copy2(local_db_path, dest_path)
+    print(f"  Backed up songs.db to {dest_path}")
+
+    backups = sorted(
+        f for f in os.listdir(SONGS_DB_BACKUP_DIR)
+        if f.startswith("songs_") and f.endswith(".db")
+    )
+    for stale in backups[:-SONGS_DB_BACKUPS_TO_KEEP]:
+        os.remove(os.path.join(SONGS_DB_BACKUP_DIR, stale))
+
+
 def load_tablet_songs(local_db_path):
     conn = sqlite3.connect(f"file:{local_db_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
@@ -225,6 +275,55 @@ def load_tablet_songs(local_db_path):
     """)
     rows = [dict(r) for r in cur.fetchall()]
     conn.close()
+    return rows
+
+
+def load_tablet_playlists(local_db_path):
+    """Returns [{"name": ..., "songs": [title, ...]}, ...] (songs in playlist
+    order). Resolved to titles here (rather than the tablet's local song_id)
+    since that's the key playlist_songs will be matched to MySQL songs by."""
+    conn = sqlite3.connect(f"file:{local_db_path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT id, name FROM playlists ORDER BY name")
+        playlists = [dict(r) for r in cur.fetchall()]
+        cur.execute("""
+            SELECT playlist_songs.playlist_id, songs.title
+            FROM playlist_songs
+            JOIN songs ON songs.id = playlist_songs.song_id
+            ORDER BY playlist_songs.playlist_id, playlist_songs.position
+        """)
+        titles_by_playlist = {}
+        for row in cur.fetchall():
+            titles_by_playlist.setdefault(row["playlist_id"], []).append(row["title"])
+    except sqlite3.OperationalError:
+        return []  # older songs.db without the playlists tables yet
+    finally:
+        conn.close()
+
+    return [
+        {"name": p["name"], "songs": titles_by_playlist.get(p["id"], [])}
+        for p in playlists
+    ]
+
+
+def load_tablet_mp3_files(local_db_path):
+    conn = sqlite3.connect(f"file:{local_db_path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    cur = conn.cursor()
+    try:
+        cur.execute("""
+            SELECT filename, filepath, title, artist, album, genre, year, track_number,
+                   duration_seconds, bitrate_kbps, sample_rate_hz, channels, file_size_bytes, tempo_bpm
+            FROM mp3_files
+            ORDER BY filepath
+        """)
+        rows = [dict(r) for r in cur.fetchall()]
+    except sqlite3.OperationalError:
+        rows = []  # older songs.db without the mp3_files table yet
+    finally:
+        conn.close()
     return rows
 
 
@@ -334,6 +433,153 @@ def sync_mysql(songs, has_audio, dry_run):
     return inserted, updated, missing_from_tablet
 
 
+CREATE_PLAYLISTS_SQL = """
+CREATE TABLE IF NOT EXISTS playlists (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(255) NOT NULL UNIQUE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+"""
+
+CREATE_PLAYLIST_SONGS_SQL = """
+CREATE TABLE IF NOT EXISTS playlist_songs (
+    playlist_id INT NOT NULL,
+    song_id INT NOT NULL,
+    position INT NOT NULL DEFAULT 0,
+    added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (playlist_id, song_id),
+    FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
+    FOREIGN KEY (song_id) REFERENCES songs(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+"""
+
+
+def sync_playlists_mysql(playlists, dry_run):
+    """Tablet playlists overwrite the matching MySQL playlist (matched by
+    name, mirroring how songs are matched by title); playlists that only
+    exist in MySQL are left untouched, not deleted. Each playlist's songs are
+    resolved from tablet titles to MySQL song_ids - titles with no MySQL
+    match (shouldn't happen right after sync_mysql, but tablet data can be
+    messy) are skipped and reported rather than failing the whole sync."""
+    conn = mysql.connector.connect(**DB_CONFIG)
+    cur = conn.cursor()
+
+    if not dry_run:
+        cur.execute(CREATE_PLAYLISTS_SQL)
+        cur.execute(CREATE_PLAYLIST_SONGS_SQL)
+
+    cur.execute("SELECT title, id FROM songs")
+    title_to_id = dict(cur.fetchall())
+
+    cur.execute("SELECT name FROM playlists")
+    mysql_names = {row[0] for row in cur.fetchall()}
+    tablet_names = {p["name"] for p in playlists}
+
+    synced = 0
+    unmatched_songs = []  # (playlist name, title) pairs with no MySQL song
+    for playlist in playlists:
+        name = playlist["name"]
+        song_ids = []
+        for title in playlist["songs"]:
+            song_id = title_to_id.get(title)
+            if song_id is None:
+                unmatched_songs.append((name, title))
+            else:
+                song_ids.append(song_id)
+
+        if dry_run:
+            print(f"  [dry-run] would sync playlist '{name}' ({len(song_ids)} song(s))")
+            synced += 1
+            continue
+
+        cur.execute("SELECT id FROM playlists WHERE name=%s", (name,))
+        row = cur.fetchone()
+        if row:
+            playlist_id = row[0]
+            cur.execute("UPDATE playlists SET updated_at=CURRENT_TIMESTAMP WHERE id=%s", (playlist_id,))
+        else:
+            cur.execute("INSERT INTO playlists (name) VALUES (%s)", (name,))
+            playlist_id = cur.lastrowid
+
+        cur.execute("DELETE FROM playlist_songs WHERE playlist_id=%s", (playlist_id,))
+        for position, song_id in enumerate(song_ids):
+            cur.execute(
+                "INSERT INTO playlist_songs (playlist_id, song_id, position) VALUES (%s, %s, %s)",
+                (playlist_id, song_id, position),
+            )
+        synced += 1
+
+    if not dry_run:
+        conn.commit()
+
+    missing_from_tablet = sorted(mysql_names - tablet_names)
+
+    cur.close()
+    conn.close()
+    return synced, unmatched_songs, missing_from_tablet
+
+
+# Mirrors CREATE_TABLE_SQL/INSERT_SQL in mp3_scan_to_mysql_and_sqlite.py - that
+# script is what originally wrote both MySQL's mp3_files and the songs.db that
+# got pushed to the tablet, so this is just a re-run of the same upsert.
+CREATE_MP3_FILES_SQL = """
+CREATE TABLE IF NOT EXISTS mp3_files (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    filename VARCHAR(500) NOT NULL,
+    filepath VARCHAR(1000) NOT NULL,
+    title VARCHAR(255),
+    artist VARCHAR(255),
+    album VARCHAR(255),
+    genre VARCHAR(100),
+    year VARCHAR(10),
+    track_number VARCHAR(10),
+    duration_seconds FLOAT,
+    bitrate_kbps INT,
+    sample_rate_hz INT,
+    channels INT,
+    file_size_bytes BIGINT,
+    tempo_bpm FLOAT,
+    scanned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY unique_filepath (filepath(500))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+"""
+
+UPSERT_MP3_FILE_SQL = """
+INSERT INTO mp3_files
+    (filename, filepath, title, artist, album, genre, year, track_number,
+     duration_seconds, bitrate_kbps, sample_rate_hz, channels, file_size_bytes, tempo_bpm)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+ON DUPLICATE KEY UPDATE
+    title=VALUES(title), artist=VALUES(artist), album=VALUES(album),
+    genre=VALUES(genre), year=VALUES(year), track_number=VALUES(track_number),
+    duration_seconds=VALUES(duration_seconds), bitrate_kbps=VALUES(bitrate_kbps),
+    sample_rate_hz=VALUES(sample_rate_hz), channels=VALUES(channels),
+    file_size_bytes=VALUES(file_size_bytes), tempo_bpm=VALUES(tempo_bpm)
+"""
+
+
+def sync_mp3_files_mysql(mp3_files, dry_run):
+    if dry_run:
+        print(f"  [dry-run] would sync {len(mp3_files)} mp3_files row(s) to MySQL")
+        return len(mp3_files)
+
+    conn = mysql.connector.connect(**DB_CONFIG)
+    cur = conn.cursor()
+    cur.execute(CREATE_MP3_FILES_SQL)
+    for row in mp3_files:
+        cur.execute(UPSERT_MP3_FILE_SQL, (
+            row["filename"], row["filepath"], row["title"], row["artist"], row["album"],
+            row["genre"], row["year"], row["track_number"], row["duration_seconds"],
+            row["bitrate_kbps"], row["sample_rate_hz"], row["channels"],
+            row["file_size_bytes"], row["tempo_bpm"],
+        ))
+    conn.commit()
+    cur.close()
+    conn.close()
+    return len(mp3_files)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--adb-path", help="Path to the adb binary, if auto-detect fails")
@@ -352,15 +598,21 @@ def main():
     print("Pulling songs.db...")
     local_db_path = copy_songs_db_locally(adb_path, serial)
 
+    backup_songs_db(local_db_path, args.dry_run)
+
     songs = load_tablet_songs(local_db_path)
-    print(f"Tablet has {len(songs)} song(s).")
+    playlists = load_tablet_playlists(local_db_path)
+    mp3_files = load_tablet_mp3_files(local_db_path)
+    print(f"Tablet has {len(songs)} song(s), {len(playlists)} playlist(s), "
+          f"{len(mp3_files)} mp3_files row(s).")
 
     if not args.dry_run and not args.yes:
         answer = input(
             f"\nThis will overwrite matching rows in MySQL database "
-            f"'{DB_CONFIG['database']}' on {DB_CONFIG['host']}, and overwrite "
-            f"matching MP3s in {AUDIO_DEST_DIR}, using the tablet as the source "
-            f"of truth. Continue? [y/N] "
+            f"'{DB_CONFIG['database']}' on {DB_CONFIG['host']} (songs, "
+            f"playlists, mp3_files), and overwrite matching MP3s in "
+            f"{AUDIO_DEST_DIR}, using the tablet as the source of truth. "
+            f"Continue? [y/N] "
         )
         if answer.strip().lower() not in ("y", "yes"):
             print("Aborted.")
@@ -368,6 +620,8 @@ def main():
 
     has_audio = sync_audio_files(adb_path, serial, ffmpeg_path, songs, args.dry_run)
     inserted, updated, missing_from_tablet = sync_mysql(songs, has_audio, args.dry_run)
+    synced_playlists, unmatched_songs, missing_playlists = sync_playlists_mysql(playlists, args.dry_run)
+    synced_mp3_files = sync_mp3_files_mysql(mp3_files, args.dry_run)
 
     shutil.rmtree(os.path.dirname(local_db_path), ignore_errors=True)
 
@@ -376,12 +630,26 @@ def main():
         print("Dry run complete - no changes were made.")
     else:
         print(f"Sync complete. Inserted {inserted}, updated {updated} song(s) in MySQL.")
+        print(f"Synced {synced_playlists} playlist(s) in MySQL.")
+        print(f"Synced {synced_mp3_files} mp3_files row(s) in MySQL.")
 
     if missing_from_tablet:
         print(f"\n{len(missing_from_tablet)} song(s) exist in MySQL but not on the "
               f"tablet (left untouched, not deleted):")
         for title in missing_from_tablet:
             print(f"    {title}")
+
+    if missing_playlists:
+        print(f"\n{len(missing_playlists)} playlist(s) exist in MySQL but not on "
+              f"the tablet (left untouched, not deleted):")
+        for name in missing_playlists:
+            print(f"    {name}")
+
+    if unmatched_songs:
+        print(f"\n{len(unmatched_songs)} playlist entry(ies) referenced a song "
+              f"title with no MySQL match, and were skipped:")
+        for playlist_name, title in unmatched_songs:
+            print(f"    '{title}' in playlist '{playlist_name}'")
 
 
 if __name__ == "__main__":

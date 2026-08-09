@@ -21,7 +21,7 @@ Requirements:
     pip install sentence-transformers sqlite-vec python-dotenv numpy
 
 Usage:
-    python populate_song_embeddings_minilm_v2.py --force
+    python pop_embeddings_all-MiniLM-L6-v2.py --force
 """
 
 import os
