@@ -1851,9 +1851,95 @@ private fun RecordingSongPickerScreen(
 
 private enum class RecordingState { IDLE, RECORDING, STOPPED }
 
-// Applied on top of VOICE_COMMUNICATION's automatic gain control, since the raw mic level
-// on most devices is still faint for a phone held at arm's length during a recording take.
-private const val RECORDING_GAIN_BOOST = 4.0f
+// The mic level on most devices is faint for a phone/tablet held at arm's length during a
+// take, so recordings are peak-normalized up to this fraction of full scale. Capped by
+// MAX_GAIN_BOOST so a near-silent take (background hiss with no real signal) doesn't get
+// amplified into pure noise.
+private const val TARGET_PEAK_FRACTION = 0.98f
+private const val MAX_GAIN_BOOST = 20.0f
+
+/**
+ * Decodes [input] (an AAC/m4a file) and returns the largest absolute PCM sample value found,
+ * i.e. the loudest instant in the recording. Used to compute a normalizing gain.
+ */
+private fun findPeakAmplitude(input: File): Int {
+    val extractor = MediaExtractor()
+    extractor.setDataSource(input.absolutePath)
+
+    var trackIndex = -1
+    var inputFormat: MediaFormat? = null
+    for (i in 0 until extractor.trackCount) {
+        val format = extractor.getTrackFormat(i)
+        val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+        if (mime.startsWith("audio/")) {
+            trackIndex = i
+            inputFormat = format
+            break
+        }
+    }
+    val format = inputFormat ?: run {
+        extractor.release()
+        return 0
+    }
+    extractor.selectTrack(trackIndex)
+
+    val decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+    decoder.configure(format, null, null, 0)
+    decoder.start()
+
+    val bufferInfo = MediaCodec.BufferInfo()
+    var extractorDone = false
+    var decoderDone = false
+    var peak = 0
+
+    while (!decoderDone) {
+        if (!extractorDone) {
+            val inIndex = decoder.dequeueInputBuffer(10_000)
+            if (inIndex >= 0) {
+                val buffer = decoder.getInputBuffer(inIndex)!!
+                val sampleSize = extractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) {
+                    decoder.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    extractorDone = true
+                } else {
+                    decoder.queueInputBuffer(inIndex, 0, sampleSize, extractor.sampleTime, 0)
+                    extractor.advance()
+                }
+            }
+        }
+
+        val outIndex = decoder.dequeueOutputBuffer(bufferInfo, 10_000)
+        if (outIndex >= 0) {
+            val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+            if (bufferInfo.size > 0) {
+                val outBuffer = decoder.getOutputBuffer(outIndex)!!
+                outBuffer.position(bufferInfo.offset)
+                outBuffer.limit(bufferInfo.offset + bufferInfo.size)
+                outBuffer.order(ByteOrder.LITTLE_ENDIAN)
+                val shortBuffer = outBuffer.asShortBuffer()
+                for (i in 0 until shortBuffer.remaining()) {
+                    val abs = kotlin.math.abs(shortBuffer.get(i).toInt())
+                    if (abs > peak) peak = abs
+                }
+            }
+            decoder.releaseOutputBuffer(outIndex, false)
+            if (isEos) decoderDone = true
+        }
+    }
+
+    decoder.stop()
+    decoder.release()
+    extractor.release()
+    return peak
+}
+
+/** Gain that scales [input]'s loudest instant up to TARGET_PEAK_FRACTION of full scale. */
+private fun computeNormalizingGain(input: File): Float {
+    val peak = findPeakAmplitude(input)
+    if (peak <= 0) return MAX_GAIN_BOOST
+    val target = Short.MAX_VALUE * TARGET_PEAK_FRACTION
+    return (target / peak).coerceIn(1.0f, MAX_GAIN_BOOST)
+}
 
 /**
  * Decodes [input] (an AAC/m4a file), multiplies every PCM sample by [gain] (clamped to avoid
@@ -2143,7 +2229,7 @@ private fun RecordingSessionScreen(
         scope.launch {
             withContext(Dispatchers.IO) {
                 try {
-                    boostAudioGain(tempFile, slot, RECORDING_GAIN_BOOST)
+                    boostAudioGain(tempFile, slot, computeNormalizingGain(tempFile))
                 } catch (_: Exception) {
                     tempFile.copyTo(slot, overwrite = true)
                 }
@@ -2201,7 +2287,7 @@ private fun RecordingSessionScreen(
         scope.launch {
             withContext(Dispatchers.IO) {
                 try {
-                    boostAudioGain(backingTempFile, destination, RECORDING_GAIN_BOOST)
+                    boostAudioGain(backingTempFile, destination, computeNormalizingGain(backingTempFile))
                 } catch (_: Exception) {
                     backingTempFile.copyTo(destination, overwrite = true)
                 }
