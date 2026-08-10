@@ -2001,12 +2001,18 @@ private fun boostAudioGain(input: File, output: File, gain: Float) {
 
     val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
     val channelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+    // Recordings come off the mic as mono. Rather than trust the OS to pan a true
+    // single-channel stream to both speakers -- this tablet's audio HAL instead routes
+    // it to the right channel only, leaving the left silent -- duplicate every sample
+    // into both channels here so the output file is genuinely stereo with identical L/R.
+    val upmixMonoToStereo = channelCount == 1
+    val outputChannelCount = if (upmixMonoToStereo) 2 else channelCount
 
     val decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
     decoder.configure(format, null, null, 0)
     decoder.start()
 
-    val encoderFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channelCount).apply {
+    val encoderFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, outputChannelCount).apply {
         setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
         setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
     }
@@ -2065,11 +2071,25 @@ private fun boostAudioGain(input: File, output: File, gain: Float) {
                     if (encInIndex >= 0) {
                         val encInBuffer = encoder.getInputBuffer(encInIndex)!!
                         encInBuffer.clear()
-                        outBuffer.position(bufferInfo.offset)
-                        outBuffer.limit(bufferInfo.offset + bufferInfo.size)
-                        encInBuffer.put(outBuffer)
+                        val queuedSize: Int
+                        if (upmixMonoToStereo) {
+                            encInBuffer.order(ByteOrder.LITTLE_ENDIAN)
+                            val outShorts = encInBuffer.asShortBuffer()
+                            val monoSampleCount = shortBuffer.remaining()
+                            for (i in 0 until monoSampleCount) {
+                                val sample = shortBuffer.get(i)
+                                outShorts.put(i * 2, sample)
+                                outShorts.put(i * 2 + 1, sample)
+                            }
+                            queuedSize = monoSampleCount * 2 * 2
+                        } else {
+                            outBuffer.position(bufferInfo.offset)
+                            outBuffer.limit(bufferInfo.offset + bufferInfo.size)
+                            encInBuffer.put(outBuffer)
+                            queuedSize = bufferInfo.size
+                        }
                         encoder.queueInputBuffer(
-                            encInIndex, 0, bufferInfo.size, bufferInfo.presentationTimeUs,
+                            encInIndex, 0, queuedSize, bufferInfo.presentationTimeUs,
                             if (isEos) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
                         )
                     }
@@ -2229,10 +2249,6 @@ private fun RecordingSessionScreen(
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                // Force stereo: a mono AAC track only comes out of one earbud on some
-                // tablets' decoders instead of being duplicated to both channels.
-                setAudioChannels(2)
-                setAudioSamplingRate(44100)
                 setOutputFile(tempFile.absolutePath)
                 prepare()
                 start()
@@ -2291,10 +2307,6 @@ private fun RecordingSessionScreen(
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                // Force stereo: a mono AAC track only comes out of one earbud on some
-                // tablets' decoders instead of being duplicated to both channels.
-                setAudioChannels(2)
-                setAudioSamplingRate(44100)
                 setOutputFile(backingTempFile.absolutePath)
                 prepare()
                 start()
