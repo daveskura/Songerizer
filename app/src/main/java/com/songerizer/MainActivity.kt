@@ -2229,6 +2229,10 @@ private fun RecordingSessionScreen(
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                // Force stereo: a mono AAC track only comes out of one earbud on some
+                // tablets' decoders instead of being duplicated to both channels.
+                setAudioChannels(2)
+                setAudioSamplingRate(44100)
                 setOutputFile(tempFile.absolutePath)
                 prepare()
                 start()
@@ -2287,6 +2291,10 @@ private fun RecordingSessionScreen(
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                // Force stereo: a mono AAC track only comes out of one earbud on some
+                // tablets' decoders instead of being duplicated to both channels.
+                setAudioChannels(2)
+                setAudioSamplingRate(44100)
                 setOutputFile(backingTempFile.absolutePath)
                 prepare()
                 start()
