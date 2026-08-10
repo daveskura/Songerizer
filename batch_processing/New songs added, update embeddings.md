@@ -1,5 +1,12 @@
 # Updating songs.db
 
+## the Tablet is the source of truth.
+### run python sync_from_tablet.py 
+this will copy the songs.db file from the tablet 
+updates below are made to the songs.db here:
+
+/home/ironman/AndroidStudioProjects/Songerizer
+
 ## 1. Activate the venv
 
 ```bash

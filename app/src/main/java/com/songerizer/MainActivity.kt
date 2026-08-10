@@ -210,6 +210,7 @@ fun SongerizerApp(
             modifier = modifier
         )
         MenuOption.EINSTEIN -> PlaylistManagerScreen(
+            songRepository = songRepository,
             playlistRepository = playlistRepository,
             einsteinRepository = einsteinRepository,
             miniLmEmbedder = miniLmEmbedder,
@@ -703,6 +704,7 @@ private fun KasemScreen(
  */
 @Composable
 private fun PlaylistManagerScreen(
+    songRepository: SongRepository,
     playlistRepository: PlaylistRepository,
     einsteinRepository: EinsteinRepository,
     miniLmEmbedder: () -> MiniLmEmbedder,
@@ -725,6 +727,7 @@ private fun PlaylistManagerScreen(
 
     if (isCreatingNew || editingPlaylist != null) {
         PlaylistBuilderScreen(
+            songRepository = songRepository,
             playlistRepository = playlistRepository,
             einsteinRepository = einsteinRepository,
             miniLmEmbedder = miniLmEmbedder,
@@ -828,6 +831,7 @@ private fun PlaylistManagerScreen(
  */
 @Composable
 private fun PlaylistBuilderScreen(
+    songRepository: SongRepository,
     playlistRepository: PlaylistRepository,
     einsteinRepository: EinsteinRepository,
     miniLmEmbedder: () -> MiniLmEmbedder,
@@ -863,10 +867,29 @@ private fun PlaylistBuilderScreen(
         scope.launch {
             try {
                 val embedding = withContext(Dispatchers.Default) { miniLmEmbedder().embed(prompt) }
-                results = einsteinRepository.search(embedding)
+                // Einstein's search is a semantic nearest-neighbor match (see EinsteinRepository) --
+                // that ranking picks *which* 20 songs come back, but once picked, sort them by
+                // title so they're easy to scan/pick from rather than ordered by relevance.
+                results = einsteinRepository.search(embedding).sortedBy { it.song.title.lowercase() }
                 if (results.isEmpty()) statusMessage = "No matches found."
             } catch (e: Exception) {
                 statusMessage = "Search failed: ${e.message}"
+            } finally {
+                isSearching = false
+            }
+        }
+    }
+
+    fun browseAll() {
+        isSearching = true
+        statusMessage = null
+        scope.launch {
+            try {
+                prompt = ""
+                results = songRepository.getAllSongs("title COLLATE NOCASE").map { SongMatch(it, 0f) }
+                if (results.isEmpty()) statusMessage = "No songs found."
+            } catch (e: Exception) {
+                statusMessage = "Couldn't load songs: ${e.message}"
             } finally {
                 isSearching = false
             }
@@ -919,6 +942,14 @@ private fun PlaylistBuilderScreen(
                 .fillMaxWidth()
                 .padding(bottom = 8.dp)
         )
+        Text(
+            text = "Browse all songs (A-Z)",
+            fontSize = 14.sp,
+            color = Color(0xFF64B5F6),
+            modifier = Modifier
+                .clickable(enabled = !isSearching) { browseAll() }
+                .padding(bottom = 8.dp)
+        )
 
         statusMessage?.let {
             Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
@@ -933,7 +964,8 @@ private fun PlaylistBuilderScreen(
 
         LazyColumn(modifier = Modifier.weight(1f)) {
             if (selected.isNotEmpty()) {
-                items(selected.values.toList(), key = { "selected-${it.id}" }) { song ->
+                val sortedSelected = selected.values.sortedBy { it.title.lowercase() }
+                items(sortedSelected, key = { "selected-${it.id}" }) { song ->
                     PlaylistPickRow(song = song, checked = true, onToggle = { toggle(song) })
                 }
                 item { HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp)) }

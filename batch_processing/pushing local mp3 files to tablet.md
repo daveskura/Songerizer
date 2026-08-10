@@ -1,0 +1,3 @@
+ADB=/home/ironman/Android/Sdk/platform-tools/adb                                                                                                                                                                         
+$ADB shell mkdir -p /sdcard/Android/data/com.songerizer/files/audio                                                                                                                                                      
+$ADB push /dave/Guitarzan/static/audio/. /sdcard/Android/data/com.songerizer/files/audio/            
