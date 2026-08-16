@@ -86,6 +86,8 @@ import androidx.core.net.toUri
 import com.songerizer.data.local.LocalDatabase
 import com.songerizer.data.local.audioFileFor
 import com.songerizer.data.local.findAudioFile
+import com.songerizer.data.local.findGuitarAudioFile
+import com.songerizer.data.local.guitarAudioFileFor
 import com.songerizer.data.local.recordingSlots
 import com.songerizer.data.model.Playlist
 import com.songerizer.data.model.Song
@@ -1272,10 +1274,37 @@ private fun DylanScreen(
     var title by remember(songToEdit) { mutableStateOf(songToEdit?.title ?: "") }
     var capo by remember(songToEdit) { mutableStateOf(songToEdit?.capo ?: "") }
     var artist by remember(songToEdit) { mutableStateOf(songToEdit?.artist ?: "") }
+    var rank by remember(songToEdit) { mutableStateOf(songToEdit?.rank ?: "") }
     var content by remember(songToEdit) { mutableStateOf(songToEdit?.content ?: "") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showChordProgressions by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    if (showDeleteDialog && originalTitle != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Delete song?") },
+            text = { Text("This permanently deletes \"$originalTitle\". This can't be undone.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteDialog = false
+                        scope.launch {
+                            songRepository.deleteSong(originalTitle)
+                            onBack(null)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935))
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                Button(onClick = { showDeleteDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     Column(modifier = modifier.fillMaxHeight()) {
         Text(
@@ -1306,6 +1335,14 @@ private fun DylanScreen(
                 value = capo,
                 onValueChange = { capo = it },
                 label = { Text("Capo") },
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+            )
+            OutlinedTextField(
+                value = rank,
+                onValueChange = { rank = it },
+                label = { Text("Rank") },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -1333,10 +1370,18 @@ private fun DylanScreen(
             // shares this row with other actions.
             Button(
                 onClick = {
-                    onBack(songToEdit?.copy(title = title, artist = artist, capo = capo, content = content))
+                    onBack(songToEdit?.copy(title = title, artist = artist, capo = capo, content = content, rank = rank))
                 }
             ) {
                 Text("Back")
+            }
+            if (originalTitle != null) {
+                Button(
+                    onClick = { showDeleteDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935))
+                ) {
+                    Text("Delete")
+                }
             }
             Button(
                 onClick = { showChordProgressions = !showChordProgressions },
@@ -1354,12 +1399,14 @@ private fun DylanScreen(
                                 title = title,
                                 artist = artist,
                                 capo = capo,
-                                content = content
+                                content = content,
+                                rank = rank
                             )
                             if (originalTitle == null) {
                                 title = ""
                                 capo = ""
                                 artist = ""
+                                rank = ""
                                 content = ""
                             }
                             statusMessage = "Saved."
@@ -1632,6 +1679,8 @@ fun SongDetailScreen(
     val density = LocalDensity.current
 
     var audioFile by remember(song.id) { mutableStateOf(findAudioFile(context, song.title)) }
+    val guitarAudioFile = remember(song.id) { findGuitarAudioFile(context, song.title) }
+    var useGuitarVersion by remember(song.id) { mutableStateOf(audioFile == null && guitarAudioFile != null) }
     var mediaPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
     var isPlayingAudio by remember(song.id) { mutableStateOf(false) }
     var isDownloading by remember(song.id) { mutableStateOf(false) }
@@ -1750,7 +1799,31 @@ fun SongDetailScreen(
             Button(onClick = { onEdit(song) }, modifier = Modifier.padding(start = 8.dp)) {
                 Text("Edit")
             }
-            val currentAudioFile = audioFile
+            if (guitarAudioFile != null) {
+                fun selectVersion(useGuitar: Boolean) {
+                    if (useGuitarVersion == useGuitar) return
+                    mediaPlayer?.release()
+                    mediaPlayer = null
+                    isPlayingAudio = false
+                    useGuitarVersion = useGuitar
+                }
+                Row(modifier = Modifier.padding(start = 8.dp)) {
+                    Button(
+                        onClick = { selectVersion(false) },
+                        enabled = audioFile != null && useGuitarVersion,
+                        modifier = Modifier.padding(end = 4.dp)
+                    ) {
+                        Text("Studio")
+                    }
+                    Button(
+                        onClick = { selectVersion(true) },
+                        enabled = !useGuitarVersion
+                    ) {
+                        Text("Guitar")
+                    }
+                }
+            }
+            val currentAudioFile = if (useGuitarVersion) guitarAudioFile else audioFile
             if (currentAudioFile != null) {
                 Button(
                     onClick = {
@@ -2184,9 +2257,13 @@ private fun RecordingSessionScreen(
     var showSaveDialog by remember { mutableStateOf(false) }
     var playingSlot by remember(song.id) { mutableStateOf<File?>(null) }
     var slotPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
-    var trackFile by remember(song.id) { mutableStateOf(findAudioFile(context, song.title)) }
-    var trackPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
-    var isTrackPlaying by remember(song.id) { mutableStateOf(false) }
+    val songAudioFile = remember(song.id) { findAudioFile(context, song.title) }
+    var songAudioPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
+    var isSongAudioPlaying by remember(song.id) { mutableStateOf(false) }
+
+    var guitarTrackFile by remember(song.id) { mutableStateOf(findGuitarAudioFile(context, song.title)) }
+    var guitarPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
+    var isGuitarPlaying by remember(song.id) { mutableStateOf(false) }
 
     var backingRecordingState by remember(song.id) { mutableStateOf(RecordingState.IDLE) }
     var backingRecorder by remember(song.id) { mutableStateOf<MediaRecorder?>(null) }
@@ -2199,23 +2276,44 @@ private fun RecordingSessionScreen(
         playingSlot = null
     }
 
-    fun stopTrackPlayback() {
-        trackPlayer?.release()
-        trackPlayer = null
-        isTrackPlaying = false
+    fun stopSongAudio() {
+        songAudioPlayer?.release()
+        songAudioPlayer = null
+        isSongAudioPlaying = false
     }
 
-    fun playTrackPlayback() {
-        val file = trackFile ?: return
+    fun stopGuitarTrack() {
+        guitarPlayer?.release()
+        guitarPlayer = null
+        isGuitarPlaying = false
+    }
+
+    fun playSongAudio() {
+        val file = songAudioFile ?: return
         stopSlotPlayback()
-        stopTrackPlayback()
-        trackPlayer = MediaPlayer().apply {
+        stopSongAudio()
+        stopGuitarTrack()
+        songAudioPlayer = MediaPlayer().apply {
             setDataSource(file.absolutePath)
-            setOnCompletionListener { stopTrackPlayback() }
+            setOnCompletionListener { stopSongAudio() }
             prepare()
             start()
         }
-        isTrackPlaying = true
+        isSongAudioPlaying = true
+    }
+
+    fun playGuitarTrack() {
+        val file = guitarTrackFile ?: return
+        stopSlotPlayback()
+        stopSongAudio()
+        stopGuitarTrack()
+        guitarPlayer = MediaPlayer().apply {
+            setDataSource(file.absolutePath)
+            setOnCompletionListener { stopGuitarTrack() }
+            prepare()
+            start()
+        }
+        isGuitarPlaying = true
     }
 
     DisposableEffect(song.id) {
@@ -2231,13 +2329,16 @@ private fun RecordingSessionScreen(
             }
             backingRecorder?.release()
             slotPlayer?.release()
-            trackPlayer?.release()
+            songAudioPlayer?.release()
+            guitarPlayer?.release()
         }
     }
 
     fun startRecording() {
+        // Deliberately doesn't stop song-audio or guitar-track playback: if one is already
+        // playing via playSongAudio()/playGuitarTrack(), letting it keep running is what makes
+        // "play it and record your singing" work with the existing Play/Record buttons.
         stopSlotPlayback()
-        stopTrackPlayback()
         statusMessage = null
         try {
             tempFile.parentFile?.mkdirs()
@@ -2295,7 +2396,8 @@ private fun RecordingSessionScreen(
 
     fun startBackingRecording() {
         stopSlotPlayback()
-        stopTrackPlayback()
+        stopSongAudio()
+        stopGuitarTrack()
         backingStatusMessage = null
         try {
             backingTempFile.parentFile?.mkdirs()
@@ -2333,7 +2435,7 @@ private fun RecordingSessionScreen(
     }
 
     fun saveBackingTrack() {
-        val destination = audioFileFor(context, song.title) ?: return
+        val destination = guitarAudioFileFor(context, song.title) ?: return
         destination.parentFile?.mkdirs()
         backingStatusMessage = "Saving..."
         scope.launch {
@@ -2347,7 +2449,7 @@ private fun RecordingSessionScreen(
             backingTempFile.delete()
             backingRecordingState = RecordingState.IDLE
             backingStatusMessage = "Backing track saved."
-            trackFile = findAudioFile(context, song.title)
+            guitarTrackFile = findGuitarAudioFile(context, song.title)
         }
     }
 
@@ -2458,35 +2560,82 @@ private fun RecordingSessionScreen(
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 Text(
-                    text = "BACKING TRACK",
+                    text = "SONG AUDIO",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
-                if (trackFile == null) {
+                if (songAudioFile == null) {
                     Text(
-                        text = "No backing track found for this song.",
+                        text = "No audio file found for this song.",
                         fontSize = 13.sp,
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
                 } else {
+                    Text(
+                        text = "Play along, or hit Record above to sing over it.",
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
                     Button(
-                        onClick = { playTrackPlayback() },
-                        enabled = !isTrackPlaying,
+                        onClick = { playSongAudio() },
+                        enabled = !isSongAudioPlaying,
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                     ) {
-                        Text(if (isTrackPlaying) "▶ Playing…" else "▶ Play")
+                        Text(if (isSongAudioPlaying) "▶ Playing…" else "▶ Play")
                     }
                     Button(
-                        onClick = { stopTrackPlayback() },
-                        enabled = isTrackPlaying,
+                        onClick = { stopSongAudio() },
+                        enabled = isSongAudioPlaying,
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                     ) {
                         Text("■ Stop")
                     }
                     Button(
-                        onClick = { playTrackPlayback() },
-                        enabled = isTrackPlaying,
+                        onClick = { playSongAudio() },
+                        enabled = isSongAudioPlaying,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    ) {
+                        Text("⟲ Restart")
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                Text(
+                    text = "GUITAR BACKING TRACK",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                if (guitarTrackFile == null) {
+                    Text(
+                        text = "No guitar backing track found for this song.",
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                } else {
+                    Text(
+                        text = "Play along, or hit Record above to sing over it.",
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                    Button(
+                        onClick = { playGuitarTrack() },
+                        enabled = !isGuitarPlaying,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    ) {
+                        Text(if (isGuitarPlaying) "▶ Playing…" else "▶ Play")
+                    }
+                    Button(
+                        onClick = { stopGuitarTrack() },
+                        enabled = isGuitarPlaying,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    ) {
+                        Text("■ Stop")
+                    }
+                    Button(
+                        onClick = { playGuitarTrack() },
+                        enabled = isGuitarPlaying,
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                     ) {
                         Text("⟲ Restart")
@@ -2494,7 +2643,7 @@ private fun RecordingSessionScreen(
                 }
 
                 Text(
-                    text = if (trackFile == null) "Record your own backing track:" else "Record a new backing track:",
+                    text = if (guitarTrackFile == null) "Record your own backing track:" else "Record a new backing track:",
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
                 )
@@ -2519,7 +2668,7 @@ private fun RecordingSessionScreen(
                         onClick = { saveBackingTrack() },
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                     ) {
-                        Text(if (trackFile == null) "Save Backing Track" else "Save (Replace Existing)")
+                        Text(if (guitarTrackFile == null) "Save Backing Track" else "Save (Replace Existing)")
                     }
                     Button(
                         onClick = { discardBackingRecording() },
@@ -2547,7 +2696,8 @@ private fun RecordingSessionScreen(
                                     stopSlotPlayback()
                                 } else {
                                     stopSlotPlayback()
-                                    stopTrackPlayback()
+                                    stopSongAudio()
+                                    stopGuitarTrack()
                                     slotPlayer = MediaPlayer().apply {
                                         setDataSource(slot.absolutePath)
                                         setOnCompletionListener { stopSlotPlayback() }

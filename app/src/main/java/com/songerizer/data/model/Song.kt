@@ -6,5 +6,6 @@ data class Song(
     val artist: String,
     val content: String = "",
     val songKey: String = "",
-    val capo: String = ""
+    val capo: String = "",
+    val rank: String = ""
 )

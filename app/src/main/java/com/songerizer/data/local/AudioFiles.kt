@@ -26,3 +26,20 @@ fun findAudioFile(context: Context, title: String): File? {
     val file = audioFileFor(context, title) ?: return null
     return if (file.exists()) file else null
 }
+
+/**
+ * David records these guitar backing tracks externally and copies them onto
+ * the device by hand -- same directory and sanitization as the main mp3,
+ * with a literal "_guitar" suffix (e.g. "All The Faces" -> AllTheFaces_guitar.mp3).
+ */
+fun guitarAudioFileFor(context: Context, title: String): File? {
+    val sanitized = sanitizeTitleForFilename(title)
+    if (sanitized.isEmpty()) return null
+    val externalDir = context.applicationContext.getExternalFilesDir(null) ?: return null
+    return File(externalDir, "audio/${sanitized}_guitar.mp3")
+}
+
+fun findGuitarAudioFile(context: Context, title: String): File? {
+    val file = guitarAudioFileFor(context, title) ?: return null
+    return if (file.exists()) file else null
+}
