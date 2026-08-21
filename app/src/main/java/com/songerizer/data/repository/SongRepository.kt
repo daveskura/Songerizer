@@ -11,7 +11,7 @@ class SongRepository(private val localDatabase: LocalDatabase) {
     suspend fun getAllSongs(szOrderBy: String): List<Song> = withContext(Dispatchers.IO) {
         val songs = mutableListOf<Song>()
         localDatabase.database.rawQuery(
-            "SELECT id, title, artist, content, song_key, capo FROM songs ORDER BY $szOrderBy",
+            "SELECT id, title, artist, content, song_key, capo, `rank` FROM songs ORDER BY $szOrderBy",
             null
         ).use { cursor ->
             while (cursor.moveToNext()) {
@@ -24,7 +24,7 @@ class SongRepository(private val localDatabase: LocalDatabase) {
     suspend fun getRankedSongs(szRank: String, szSortOrder: String): List<Song> = withContext(Dispatchers.IO) {
         val songs = mutableListOf<Song>()
         localDatabase.database.rawQuery(
-            "SELECT id, title, artist, content, song_key, capo FROM songs WHERE `rank` like ? ORDER BY $szSortOrder",
+            "SELECT id, title, artist, content, song_key, capo, `rank` FROM songs WHERE `rank` like ? ORDER BY $szSortOrder",
             arrayOf(szRank)
         ).use { cursor ->
             while (cursor.moveToNext()) {
@@ -44,11 +44,18 @@ class SongRepository(private val localDatabase: LocalDatabase) {
     /**
      * Inserts a new song, or if [originalTitle] (the title the song had when editing began,
      * null when creating fresh) already exists in the table, updates that row's title/capo/
-     * content in place instead. [artist] is only written when non-null -- callers that don't
-     * expose an artist field (currently none) can omit it to leave artist/song_key/rank
+     * content/rank in place instead. [artist] is only written when non-null -- callers that
+     * don't expose an artist field (currently none) can omit it to leave artist/song_key
      * untouched on an update.
      */
-    suspend fun upsertSong(originalTitle: String?, title: String, artist: String? = null, capo: String, content: String) =
+    suspend fun upsertSong(
+        originalTitle: String?,
+        title: String,
+        artist: String? = null,
+        capo: String,
+        content: String,
+        rank: String = ""
+    ) =
         withContext(Dispatchers.IO) {
             val matchTitle = originalTitle ?: title
             val exists = localDatabase.database.rawQuery(
@@ -59,25 +66,29 @@ class SongRepository(private val localDatabase: LocalDatabase) {
             if (exists) {
                 if (artist != null) {
                     localDatabase.database.execSQL(
-                        "UPDATE songs SET title = ?, artist = ?, capo = ?, content = ?, " +
+                        "UPDATE songs SET title = ?, artist = ?, capo = ?, content = ?, `rank` = ?, " +
                             "updated_at = CURRENT_TIMESTAMP WHERE title = ?",
-                        arrayOf(title, artist, capo, content, matchTitle)
+                        arrayOf(title, artist, capo, content, rank, matchTitle)
                     )
                 } else {
                     localDatabase.database.execSQL(
-                        "UPDATE songs SET title = ?, capo = ?, content = ?, updated_at = CURRENT_TIMESTAMP " +
-                            "WHERE title = ?",
-                        arrayOf(title, capo, content, matchTitle)
+                        "UPDATE songs SET title = ?, capo = ?, content = ?, `rank` = ?, " +
+                            "updated_at = CURRENT_TIMESTAMP WHERE title = ?",
+                        arrayOf(title, capo, content, rank, matchTitle)
                     )
                 }
             } else {
                 localDatabase.database.execSQL(
-                    "INSERT INTO songs (title, artist, song_key, capo, content, created_at, updated_at) " +
-                        "VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-                    arrayOf(title, artist ?: "", "", capo, content)
+                    "INSERT INTO songs (title, artist, song_key, capo, content, `rank`, created_at, updated_at) " +
+                        "VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                    arrayOf(title, artist ?: "", "", capo, content, rank)
                 )
             }
         }
+
+    suspend fun deleteSong(title: String) = withContext(Dispatchers.IO) {
+        localDatabase.database.execSQL("DELETE FROM songs WHERE title = ?", arrayOf(title))
+    }
 
     private fun Cursor.toSong() = Song(
         id = getInt(getColumnIndexOrThrow("id")),
@@ -85,6 +96,7 @@ class SongRepository(private val localDatabase: LocalDatabase) {
         artist = getString(getColumnIndexOrThrow("artist")) ?: "",
         content = getString(getColumnIndexOrThrow("content")) ?: "",
         songKey = getString(getColumnIndexOrThrow("song_key")) ?: "",
-        capo = getString(getColumnIndexOrThrow("capo")) ?: ""
+        capo = getString(getColumnIndexOrThrow("capo")) ?: "",
+        rank = getString(getColumnIndexOrThrow("rank")) ?: ""
     )
 }
