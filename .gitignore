@@ -6,3 +6,4 @@ backup/
 batch_processing/.venv
 batch_processing/__pycache__
 
+*.lock
