@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -183,6 +184,8 @@ fun SongerizerApp(
         )
         MenuOption.DYLAN -> DylanScreen(
             songRepository = songRepository,
+            einsteinRepository = einsteinRepository,
+            miniLmEmbedder = miniLmEmbedder,
             songToEdit = songToEdit,
             onBack = { editedSong ->
                 songToEdit = null
@@ -203,6 +206,8 @@ fun SongerizerApp(
         )
         MenuOption.ROCKYOKIE -> RockyokieScreen(
             songRepository = songRepository,
+            einsteinRepository = einsteinRepository,
+            miniLmEmbedder = miniLmEmbedder,
             onBack = { currentScreen = null },
             modifier = modifier
         )
@@ -656,18 +661,21 @@ private fun KasemScreen(
             Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
         }
 
-        Row(modifier = Modifier.padding(bottom = 8.dp)) {
-            Button(onClick = { selectTrack(-1) }, modifier = Modifier.padding(end = 8.dp)) {
-                Text("⏮ Prev")
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(onClick = { selectTrack(-1) }, contentPadding = PaddingValues(12.dp)) {
+                Text("⏮", fontSize = 20.sp)
             }
-            Button(onClick = { playCurrent() }, modifier = Modifier.padding(end = 8.dp)) {
-                Text("▶ Play")
+            Button(onClick = { playCurrent() }, contentPadding = PaddingValues(12.dp)) {
+                Text("▶", fontSize = 20.sp)
             }
-            Button(onClick = { stopPlayback() }, modifier = Modifier.padding(end = 8.dp)) {
-                Text("■ Stop")
+            Button(onClick = { stopPlayback() }, contentPadding = PaddingValues(12.dp)) {
+                Text("■", fontSize = 20.sp)
             }
-            Button(onClick = { selectTrack(1) }) {
-                Text("⏭ Next")
+            Button(onClick = { selectTrack(1) }, contentPadding = PaddingValues(12.dp)) {
+                Text("⏭", fontSize = 20.sp)
             }
         }
 
@@ -718,6 +726,9 @@ private fun PlaylistManagerScreen(
     var isCreatingNew by remember { mutableStateOf(false) }
     var editingPlaylist by remember { mutableStateOf<Playlist?>(null) }
     var deleteTarget by remember { mutableStateOf<Playlist?>(null) }
+    var isRebuildingIndex by remember { mutableStateOf(false) }
+    var rebuildProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var rebuildStatusMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     suspend fun refresh() {
@@ -726,6 +737,32 @@ private fun PlaylistManagerScreen(
     }
 
     LaunchedEffect(Unit) { refresh() }
+
+    // Re-embeds every song into song_vectors, one at a time -- mainly for songs saved before
+    // Dylan/Rockyokie started writing embeddings on save (see SongRepository.upsertSong callers),
+    // but also doubles as a way to pick up embedding-logic changes without the offline Python script.
+    fun rebuildSearchIndex() {
+        isRebuildingIndex = true
+        rebuildStatusMessage = null
+        scope.launch {
+            try {
+                val songs = songRepository.getAllSongs("title COLLATE NOCASE")
+                songs.forEachIndexed { index, song ->
+                    rebuildProgress = (index + 1) to songs.size
+                    val embedding = withContext(Dispatchers.Default) {
+                        miniLmEmbedder().embedSong(song.title, song.artist, song.songKey, song.capo, song.content)
+                    }
+                    einsteinRepository.upsertEmbedding(song.id, embedding)
+                }
+                rebuildStatusMessage = "Rebuilt search index for ${songs.size} song(s)."
+            } catch (e: Exception) {
+                rebuildStatusMessage = "Rebuild failed: ${e.message}"
+            } finally {
+                isRebuildingIndex = false
+                rebuildProgress = null
+            }
+        }
+    }
 
     if (isCreatingNew || editingPlaylist != null) {
         PlaylistBuilderScreen(
@@ -794,12 +831,27 @@ private fun PlaylistManagerScreen(
             }
         }
 
+        rebuildStatusMessage?.let {
+            Text(text = it, fontSize = 14.sp, modifier = Modifier.padding(bottom = 4.dp))
+        }
+
         Row(modifier = Modifier.padding(top = 8.dp)) {
             Button(onClick = onBack, modifier = Modifier.padding(end = 8.dp)) {
                 Text("Back")
             }
             Button(onClick = { isCreatingNew = true }) {
                 Text("+ New Playlist")
+            }
+        }
+        Row(modifier = Modifier.padding(top = 8.dp)) {
+            Button(
+                enabled = !isRebuildingIndex,
+                onClick = { rebuildSearchIndex() }
+            ) {
+                Text(
+                    rebuildProgress?.let { (done, total) -> "Rebuilding… $done/$total" }
+                        ?: "Rebuild Index"
+                )
             }
         }
     }
@@ -861,6 +913,10 @@ private fun PlaylistBuilderScreen(
 
     fun toggle(song: Song) {
         selected = if (selected.containsKey(song.id)) selected - song.id else selected + (song.id to song)
+    }
+
+    fun selectAllResults() {
+        selected = selected + results.associate { it.song.id to it.song }
     }
 
     fun runSearch() {
@@ -957,12 +1013,25 @@ private fun PlaylistBuilderScreen(
             Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
         }
 
-        Text(
-            text = "Selected (${selected.size})",
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(bottom = 4.dp)
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
+        ) {
+            Text(
+                text = "Selected (${selected.size})",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            if (results.any { !selected.containsKey(it.song.id) }) {
+                Text(
+                    text = "Select all",
+                    fontSize = 14.sp,
+                    color = Color(0xFF64B5F6),
+                    modifier = Modifier.clickable { selectAllResults() }
+                )
+            }
+        }
 
         LazyColumn(modifier = Modifier.weight(1f)) {
             if (selected.isNotEmpty()) {
@@ -1026,6 +1095,8 @@ private fun PlaylistPickRow(song: Song, checked: Boolean, onToggle: () -> Unit) 
 @Composable
 private fun RockyokieScreen(
     songRepository: SongRepository,
+    einsteinRepository: EinsteinRepository,
+    miniLmEmbedder: () -> MiniLmEmbedder,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1195,13 +1266,17 @@ private fun RockyokieScreen(
                     downloadYouTubeAudio(youTubeResult.url, audioFile)
                         .onSuccess {
                             try {
-                                songRepository.upsertSong(
+                                val songId = songRepository.upsertSong(
                                     originalTitle = null,
                                     title = title,
                                     artist = artist,
                                     capo = capo,
                                     content = content
                                 )
+                                val embedding = withContext(Dispatchers.Default) {
+                                    miniLmEmbedder().embedSong(title, artist, songKey = null, capo = capo, content = content)
+                                }
+                                einsteinRepository.upsertEmbedding(songId, embedding)
                                 statusMessage = "Saved."
                             } catch (e: Exception) {
                                 statusMessage = "Saved audio, but DB save failed: ${e.message}"
@@ -1266,6 +1341,8 @@ private val COMMON_CHORD_PROGRESSIONS = listOf(
 @Composable
 private fun DylanScreen(
     songRepository: SongRepository,
+    einsteinRepository: EinsteinRepository,
+    miniLmEmbedder: () -> MiniLmEmbedder,
     songToEdit: Song?,
     onBack: (Song?) -> Unit,
     modifier: Modifier = Modifier
@@ -1281,7 +1358,7 @@ private fun DylanScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    if (showDeleteDialog && originalTitle != null) {
+    if (showDeleteDialog && originalTitle != null && songToEdit != null) {
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
             title = { Text("Delete song?") },
@@ -1292,6 +1369,7 @@ private fun DylanScreen(
                         showDeleteDialog = false
                         scope.launch {
                             songRepository.deleteSong(originalTitle)
+                            einsteinRepository.deleteEmbedding(songToEdit.id)
                             onBack(null)
                         }
                     },
@@ -1394,7 +1472,7 @@ private fun DylanScreen(
                 onClick = {
                     scope.launch {
                         try {
-                            songRepository.upsertSong(
+                            val songId = songRepository.upsertSong(
                                 originalTitle = originalTitle,
                                 title = title,
                                 artist = artist,
@@ -1402,6 +1480,16 @@ private fun DylanScreen(
                                 content = content,
                                 rank = rank
                             )
+                            val embedding = withContext(Dispatchers.Default) {
+                                miniLmEmbedder().embedSong(
+                                    title = title,
+                                    artist = artist,
+                                    songKey = songToEdit?.songKey,
+                                    capo = capo,
+                                    content = content
+                                )
+                            }
+                            einsteinRepository.upsertEmbedding(songId, embedding)
                             if (originalTitle == null) {
                                 title = ""
                                 capo = ""

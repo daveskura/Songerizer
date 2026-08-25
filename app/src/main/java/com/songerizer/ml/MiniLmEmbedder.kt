@@ -18,6 +18,24 @@ class MiniLmEmbedder private constructor(
     private val tokenizer: WordPieceTokenizer
 ) : AutoCloseable {
 
+    /**
+     * Builds the same "Title/Artist/Key/Capo + chunked lyrics" text that
+     * batch_processing/pop_embeddings_all-MiniLM-L6-v2.py embeds for each song, then mean-pools
+     * the per-chunk embeddings into one normalized vector -- so a song saved on-device lands in
+     * the same vector space as songs embedded by the offline script, and Einstein search can
+     * find it immediately instead of only after the next batch run.
+     */
+    fun embedSong(title: String, artist: String?, songKey: String?, capo: String?, content: String?): FloatArray {
+        val header = buildSongHeader(title, artist, songKey, capo)
+        val lyricsClean = stripChords(content ?: "")
+        val chunks = if (lyricsClean.isEmpty()) {
+            listOf(header)
+        } else {
+            chunkWords(lyricsClean).map { "$header\nLyrics excerpt:\n$it" }
+        }
+        return meanPoolAndNormalizeVectors(chunks.map(::embed))
+    }
+
     fun embed(text: String): FloatArray {
         val encoding = tokenizer.encode(text, MAX_SEQ_LENGTH)
         val shape = longArrayOf(1, encoding.inputIds.size.toLong())
@@ -60,6 +78,52 @@ class MiniLmEmbedder private constructor(
         return pooled
     }
 
+    private fun meanPoolAndNormalizeVectors(vectors: List<FloatArray>): FloatArray {
+        val mean = FloatArray(EMBED_DIM)
+        for (v in vectors) for (d in 0 until EMBED_DIM) mean[d] += v[d]
+        for (d in 0 until EMBED_DIM) mean[d] /= vectors.size
+
+        var normSq = 0f
+        for (d in 0 until EMBED_DIM) normSq += mean[d] * mean[d]
+        val norm = sqrt(normSq)
+        if (norm > 0f) for (d in 0 until EMBED_DIM) mean[d] /= norm
+        return mean
+    }
+
+    private fun buildSongHeader(title: String, artist: String?, songKey: String?, capo: String?): String {
+        val lines = mutableListOf("Title: $title")
+        if (!artist.isNullOrEmpty()) lines.add("Artist: $artist")
+        if (!songKey.isNullOrEmpty()) lines.add("Key: $songKey")
+        if (!capo.isNullOrEmpty()) lines.add("Capo: $capo")
+        return lines.joinToString("\n")
+    }
+
+    // Matches [C], [G7], [Am7], etc. -- MiniLM wasn't trained on chord markup, so stripping it
+    // keeps embeddings comparable to the offline script's (see pop_embeddings' strip_chords).
+    private fun stripChords(text: String): String {
+        var cleaned = Regex("\\[[^]]*]").replace(text, "")
+        cleaned = cleaned.replace(Regex("[ \\t]{2,}"), " ")
+        cleaned = cleaned.replace(Regex("\\n{3,}"), "\n\n")
+        return cleaned.trim()
+    }
+
+    // Overlapping ~150-word windows, matching pop_embeddings' chunk_words, so long lyrics
+    // aren't silently truncated at MiniLM's 256-token limit.
+    private fun chunkWords(text: String, chunkSize: Int = CHUNK_SIZE_WORDS, overlap: Int = CHUNK_OVERLAP_WORDS): List<String> {
+        val words = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.size <= chunkSize) return if (text.isNotEmpty()) listOf(text) else emptyList()
+
+        val chunks = mutableListOf<String>()
+        var start = 0
+        while (start < words.size) {
+            val end = minOf(start + chunkSize, words.size)
+            chunks.add(words.subList(start, end).joinToString(" "))
+            if (end >= words.size) break
+            start = end - overlap
+        }
+        return chunks
+    }
+
     override fun close() {
         session.close()
     }
@@ -72,6 +136,8 @@ class MiniLmEmbedder private constructor(
         // long free-form prompt truncates the same way the batch embedding script would.
         private const val MAX_SEQ_LENGTH = 256
         private const val EMBED_DIM = 384
+        private const val CHUNK_SIZE_WORDS = 150
+        private const val CHUNK_OVERLAP_WORDS = 30
 
         fun load(context: Context): MiniLmEmbedder {
             val env = OrtEnvironment.getEnvironment()

@@ -46,7 +46,8 @@ class SongRepository(private val localDatabase: LocalDatabase) {
      * null when creating fresh) already exists in the table, updates that row's title/capo/
      * content/rank in place instead. [artist] is only written when non-null -- callers that
      * don't expose an artist field (currently none) can omit it to leave artist/song_key
-     * untouched on an update.
+     * untouched on an update. Returns the affected row's id, so callers can re-embed it for
+     * Einstein search right away (see EinsteinRepository.upsertEmbedding).
      */
     suspend fun upsertSong(
         originalTitle: String?,
@@ -55,7 +56,7 @@ class SongRepository(private val localDatabase: LocalDatabase) {
         capo: String,
         content: String,
         rank: String = ""
-    ) =
+    ): Int =
         withContext(Dispatchers.IO) {
             val matchTitle = originalTitle ?: title
             val exists = localDatabase.database.rawQuery(
@@ -83,6 +84,14 @@ class SongRepository(private val localDatabase: LocalDatabase) {
                         "VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
                     arrayOf(title, artist ?: "", "", capo, content, rank)
                 )
+            }
+
+            localDatabase.database.rawQuery(
+                "SELECT id FROM songs WHERE title = ? LIMIT 1",
+                arrayOf(title)
+            ).use { cursor ->
+                cursor.moveToFirst()
+                cursor.getInt(cursor.getColumnIndexOrThrow("id"))
             }
         }
 
