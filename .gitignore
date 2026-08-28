@@ -11,3 +11,6 @@ batch_processing/__pycache__
 /build/
 /.idea/caches
 /.idea/workspace.xml
+
+# Generated at build time from the repo-root songs.db (see app/build.gradle.kts syncSeedDatabase)
+/app/src/main/assets/songs.db

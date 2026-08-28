@@ -31,8 +31,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,6 +45,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -87,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import com.songerizer.admin.AdminServer
 import com.songerizer.data.local.LocalDatabase
 import com.songerizer.data.local.audioFileFor
 import com.songerizer.data.local.findAudioFile
@@ -134,6 +136,7 @@ class MainActivity : ComponentActivity() {
                         statsRepository = statsRepository,
                         einsteinRepository = einsteinRepository,
                         playlistRepository = playlistRepository,
+                        localDatabase = localDatabase,
                         miniLmEmbedder = { miniLmEmbedder },
                         modifier = Modifier.padding(innerPadding)
                     )
@@ -141,6 +144,31 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        // Don't leave the Admin server thread running past the app; a config change
+        // (isFinishing == false) keeps it so the connection survives rotation.
+        if (isFinishing) AdminServerHolder.stop()
+    }
+}
+
+/** Process-lifetime holder so the Admin HTTP server survives screen rotation. */
+private object AdminServerHolder {
+    var server: AdminServer? = null
+        private set
+
+    fun start(context: android.content.Context, localDatabase: LocalDatabase) {
+        if (server != null) return
+        server = AdminServer(context.applicationContext, localDatabase).also { it.start() }
+    }
+
+    fun stop() {
+        server?.stop()
+        server = null
+    }
+
+    val isRunning: Boolean get() = server?.isAlive == true
 }
 
 private enum class MenuOption(
@@ -154,7 +182,8 @@ private enum class MenuOption(
     ROCKYOKIE("Rockyokie", R.drawable.menu_rockyokie),
     RECORDING_STUDIO("Recording Studio", R.drawable.menu_recording_studio),
     EINSTEIN("Einstein", R.drawable.menu_einstein),
-    ABOUT("About", R.drawable.menu_about)
+    ABOUT("About", R.drawable.menu_about),
+    ADMIN("Admin")
 }
 
 @Composable
@@ -163,6 +192,7 @@ fun SongerizerApp(
     statsRepository: StatsRepository,
     einsteinRepository: EinsteinRepository,
     playlistRepository: PlaylistRepository,
+    localDatabase: LocalDatabase,
     miniLmEmbedder: () -> MiniLmEmbedder,
     modifier: Modifier = Modifier
 ) {
@@ -203,6 +233,11 @@ fun SongerizerApp(
             modifier = modifier
         )
         MenuOption.ABOUT -> AboutScreen(onBack = { currentScreen = null }, modifier = modifier)
+        MenuOption.ADMIN -> AdminScreen(
+            localDatabase = localDatabase,
+            onBack = { currentScreen = null },
+            modifier = modifier
+        )
         MenuOption.KASEM -> KasemScreen(
             playlistRepository = playlistRepository,
             onBack = { currentScreen = null },
@@ -388,6 +423,99 @@ private fun AboutScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         Button(onClick = onBack, modifier = Modifier.padding(top = 16.dp)) {
             Text("Back")
         }
+    }
+}
+
+@Composable
+private fun AdminScreen(
+    localDatabase: LocalDatabase,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var running by remember { mutableStateOf(AdminServerHolder.isRunning) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Column(modifier = modifier.fillMaxHeight()) {
+        Text(
+            text = "Admin",
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        Text(
+            text = "Back up / restore songs.db and the MP3s, and run SQL, from a browser on a " +
+                "USB-connected computer.",
+            fontSize = 15.sp,
+            modifier = Modifier.padding(bottom = 16.dp)
+        )
+
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Text(
+                    text = if (running) "● Server running" else "○ Server stopped",
+                    color = if (running) Color(0xFF43A047) else Color.Gray,
+                    fontWeight = FontWeight.Bold
+                )
+                if (running) {
+                    Text(
+                        text = "http://localhost:8080",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 16.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            }
+        }
+
+        Text("On the computer, once per session:", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        SelectionContainer {
+            Text(
+                text = "adb forward tcp:8080 tcp:8080",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+        }
+        Text(
+            text = "then open http://localhost:8080 in a browser.",
+            fontSize = 13.sp,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+
+        error?.let {
+            Text(text = "Error: $it", color = Color(0xFFE53935), modifier = Modifier.padding(bottom = 8.dp))
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        BottomActionBar(
+            onBack = onBack,
+            modifier = Modifier.padding(top = 8.dp),
+            actions = listOf(
+                if (running) {
+                    IconAction(glyph = "■", description = "Stop server", containerColor = Color(0xFFE53935)) {
+                        AdminServerHolder.stop()
+                        running = false
+                        error = null
+                    }
+                } else {
+                    IconAction(glyph = "▶", description = "Start server") {
+                        try {
+                            AdminServerHolder.start(context, localDatabase)
+                            running = true
+                            error = null
+                        } catch (e: Exception) {
+                            error = e.message ?: "couldn't start server"
+                        }
+                    }
+                }
+            )
+        )
     }
 }
 
@@ -625,14 +753,16 @@ private fun KasemScreen(
                 Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
             }
 
-            Row {
-                Button(onClick = onBack, modifier = Modifier.padding(end = 8.dp)) {
-                    Text("Back")
-                }
-                Button(enabled = selectedPlaylistIds.isNotEmpty(), onClick = { startDj() }) {
-                    Text("▶ Start DJ")
-                }
-            }
+            BottomActionBar(
+                onBack = onBack,
+                actions = listOf(
+                    IconAction(
+                        glyph = "▶",
+                        description = "Start DJ",
+                        enabled = selectedPlaylistIds.isNotEmpty()
+                    ) { startDj() }
+                )
+            )
         }
         return
     }
@@ -669,18 +799,10 @@ private fun KasemScreen(
             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Button(onClick = { selectTrack(-1) }, contentPadding = PaddingValues(12.dp)) {
-                Text("⏮", fontSize = 20.sp)
-            }
-            Button(onClick = { playCurrent() }, contentPadding = PaddingValues(12.dp)) {
-                Text("▶", fontSize = 20.sp)
-            }
-            Button(onClick = { stopPlayback() }, contentPadding = PaddingValues(12.dp)) {
-                Text("■", fontSize = 20.sp)
-            }
-            Button(onClick = { selectTrack(1) }, contentPadding = PaddingValues(12.dp)) {
-                Text("⏭", fontSize = 20.sp)
-            }
+            IconActionButton(IconAction("⏮", "Previous track") { selectTrack(-1) })
+            IconActionButton(IconAction("▶", "Play") { playCurrent() })
+            IconActionButton(IconAction("■", "Stop") { stopPlayback() })
+            IconActionButton(IconAction("⏭", "Next track") { selectTrack(1) })
         }
 
         Text(
@@ -701,11 +823,7 @@ private fun KasemScreen(
             }
         }
 
-        Row(modifier = Modifier.padding(top = 8.dp)) {
-            Button(onClick = { backToPlaylists() }) {
-                Text("Back")
-            }
-        }
+        BottomActionBar(onBack = { backToPlaylists() }, modifier = Modifier.padding(top = 8.dp))
     }
 }
 
@@ -835,29 +953,23 @@ private fun PlaylistManagerScreen(
             }
         }
 
-        rebuildStatusMessage?.let {
+        (rebuildStatusMessage ?: rebuildProgress?.let { (done, total) -> "Rebuilding… $done/$total" })?.let {
             Text(text = it, fontSize = 14.sp, modifier = Modifier.padding(bottom = 4.dp))
         }
 
-        Row(modifier = Modifier.padding(top = 8.dp)) {
-            Button(onClick = onBack, modifier = Modifier.padding(end = 8.dp)) {
-                Text("Back")
-            }
-            Button(onClick = { isCreatingNew = true }) {
-                Text("+ New Playlist")
-            }
-        }
-        Row(modifier = Modifier.padding(top = 8.dp)) {
-            Button(
-                enabled = !isRebuildingIndex,
-                onClick = { rebuildSearchIndex() }
-            ) {
-                Text(
-                    rebuildProgress?.let { (done, total) -> "Rebuilding… $done/$total" }
-                        ?: "Rebuild Index"
-                )
-            }
-        }
+        BottomActionBar(
+            onBack = onBack,
+            modifier = Modifier.padding(top = 8.dp),
+            actions = listOf(
+                IconAction(glyph = "＋", description = "New playlist") { isCreatingNew = true },
+                IconAction(
+                    glyph = "⟳",
+                    description = "Rebuild search index",
+                    enabled = !isRebuildingIndex,
+                    isLoading = isRebuildingIndex
+                ) { rebuildSearchIndex() }
+            )
+        )
     }
 
     deleteTarget?.let { playlist ->
@@ -1053,24 +1165,25 @@ private fun PlaylistBuilderScreen(
             }
         }
 
-        Row(modifier = Modifier.padding(top = 8.dp)) {
-            Button(onClick = onDone, modifier = Modifier.padding(end = 8.dp)) {
-                Text("Cancel")
-            }
-            Button(
-                enabled = !isSearching && prompt.isNotBlank(),
-                onClick = { runSearch() },
-                modifier = Modifier.padding(end = 8.dp)
-            ) {
-                Text(if (isSearching) "Searching…" else "Search")
-            }
-            Button(
-                enabled = !isSaving && name.isNotBlank() && selected.isNotEmpty(),
-                onClick = { save() }
-            ) {
-                Text(if (isSaving) "Saving…" else "Save")
-            }
-        }
+        BottomActionBar(
+            onBack = onDone,
+            backLabel = "Cancel",
+            modifier = Modifier.padding(top = 8.dp),
+            actions = listOf(
+                IconAction(
+                    glyph = "🔍",
+                    description = "Search",
+                    enabled = !isSearching && prompt.isNotBlank(),
+                    isLoading = isSearching
+                ) { runSearch() },
+                IconAction(
+                    glyph = "💾",
+                    description = "Save",
+                    enabled = !isSaving && name.isNotBlank() && selected.isNotEmpty(),
+                    isLoading = isSaving
+                ) { save() }
+            )
+        )
     }
 }
 
@@ -1096,7 +1209,6 @@ private fun PlaylistPickRow(song: Song, checked: Boolean, onToggle: () -> Unit) 
  * is the only place that needs a found video: it searches, then lets you fill in/edit the
  * title, artist, capo and lyrics before saving the video's audio + those details as a song.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RockyokieScreen(
     songRepository: SongRepository,
@@ -1171,33 +1283,33 @@ private fun RockyokieScreen(
                 }
             }
 
-            Row(modifier = Modifier.padding(top = 8.dp)) {
-                Button(onClick = onBack, modifier = Modifier.padding(end = 8.dp)) {
-                    Text("Back")
-                }
-                Button(
-                    enabled = !isSearching && query.isNotBlank(),
-                    onClick = { runSearch() },
-                    modifier = Modifier.padding(end = 8.dp)
-                ) {
-                    Text(if (isSearching) "Searching…" else "Search")
-                }
-                if (query.startsWith("http://") || query.startsWith("https://")) {
-                    Button(
-                        onClick = {
-                            selectedResult = YouTubeSearchResult(
-                                title = "",
-                                uploaderName = "",
-                                url = query,
-                                durationSeconds = 0,
-                                viewCount = -1
-                            )
-                        }
-                    ) {
-                        Text("Open Link")
+            BottomActionBar(
+                onBack = onBack,
+                modifier = Modifier.padding(top = 8.dp),
+                actions = buildList {
+                    add(
+                        IconAction(
+                            glyph = "🔍",
+                            description = "Search",
+                            enabled = !isSearching && query.isNotBlank(),
+                            isLoading = isSearching
+                        ) { runSearch() }
+                    )
+                    if (query.startsWith("http://") || query.startsWith("https://")) {
+                        add(
+                            IconAction(glyph = "🔗", description = "Open link") {
+                                selectedResult = YouTubeSearchResult(
+                                    title = "",
+                                    uploaderName = "",
+                                    url = query,
+                                    durationSeconds = 0,
+                                    viewCount = -1
+                                )
+                            }
+                        )
                     }
                 }
-            }
+            )
         }
         return
     }
@@ -1273,8 +1385,6 @@ private fun RockyokieScreen(
         }
 
         val actions = buildList {
-            // Back always comes first (bottom-left), same as every other screen.
-            add(IconAction(glyph = "←", description = "Back") { selectedResult = null })
             add(
                 IconAction(
                     glyph = "✨",
@@ -1334,13 +1444,11 @@ private fun RockyokieScreen(
             )
         }
 
-        FlowRow(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            actions.forEach { action -> IconActionButton(action) }
-        }
+        BottomActionBar(
+            onBack = { selectedResult = null },
+            modifier = Modifier.padding(top = 8.dp),
+            actions = actions
+        )
     }
 }
 
@@ -1375,7 +1483,6 @@ private val COMMON_CHORD_PROGRESSIONS = listOf(
     ChordProgression("I – I – I – I – IV – IV – I – I – V – IV – I – V", "12-bar blues in C", "The blues/boogie backbone; use for blues, rockabilly, or a bluesy jam section.")
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DylanScreen(
     songRepository: SongRepository,
@@ -1507,12 +1614,6 @@ private fun DylanScreen(
         }
 
         val actions = buildList {
-            // Back always comes first (bottom-left), same as every other screen.
-            add(
-                IconAction(glyph = "←", description = "Back") {
-                    onBack(songToEdit?.copy(title = title, artist = artist, capo = capo, content = content, rank = rank))
-                }
-            )
             if (originalTitle != null) {
                 add(
                     IconAction(glyph = "🗑", description = "Delete", containerColor = Color(0xFFE53935)) {
@@ -1581,13 +1682,13 @@ private fun DylanScreen(
             )
         }
 
-        FlowRow(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            actions.forEach { action -> IconActionButton(action) }
-        }
+        BottomActionBar(
+            onBack = {
+                onBack(songToEdit?.copy(title = title, artist = artist, capo = capo, content = content, rank = rank))
+            },
+            modifier = Modifier.padding(bottom = 8.dp),
+            actions = actions
+        )
 
         if (showChordProgressions) {
             Column(
@@ -1662,6 +1763,30 @@ private fun IconActionButton(action: IconAction) {
                 )
             }
         }
+    }
+}
+
+/**
+ * The standard bottom action row, shared by every screen: a single real "Back" button on the
+ * bottom-left, followed by any screen-specific actions as compact icon buttons. Routing every
+ * screen through this is what keeps those rows looking and behaving the same everywhere -- the
+ * only text button is Back; everything else is an icon.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BottomActionBar(
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    backLabel: String = "Back",
+    actions: List<IconAction> = emptyList()
+) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Button(onClick = onBack) { Text(backLabel) }
+        actions.forEach { action -> IconActionButton(action) }
     }
 }
 
@@ -2015,76 +2140,78 @@ fun SongDetailScreen(
             }
         }
 
-        Row(modifier = Modifier.padding(top = 8.dp)) {
-            Button(onClick = onBack) {
-                Text("Back")
-            }
-            Button(onClick = { onEdit(song) }, modifier = Modifier.padding(start = 8.dp)) {
-                Text("Edit")
-            }
-            if (guitarAudioFile != null) {
-                fun selectVersion(useGuitar: Boolean) {
-                    if (useGuitarVersion == useGuitar) return
-                    mediaPlayer?.release()
-                    mediaPlayer = null
-                    isPlayingAudio = false
-                    useGuitarVersion = useGuitar
+        fun selectVersion(useGuitar: Boolean) {
+            if (useGuitarVersion == useGuitar) return
+            mediaPlayer?.release()
+            mediaPlayer = null
+            isPlayingAudio = false
+            useGuitarVersion = useGuitar
+        }
+        val currentAudioFile = if (useGuitarVersion) guitarAudioFile else audioFile
+
+        BottomActionBar(
+            onBack = onBack,
+            modifier = Modifier.padding(top = 8.dp),
+            actions = buildList {
+                add(IconAction(glyph = "✏", description = "Edit song") { onEdit(song) })
+                if (guitarAudioFile != null) {
+                    add(
+                        IconAction(
+                            glyph = "🎙",
+                            description = "Studio version",
+                            enabled = audioFile != null && useGuitarVersion,
+                            containerColor = if (!useGuitarVersion) Color(0xFF1E88E5) else null
+                        ) { selectVersion(false) }
+                    )
+                    add(
+                        IconAction(
+                            glyph = "🎸",
+                            description = "Guitar version",
+                            enabled = !useGuitarVersion,
+                            containerColor = if (useGuitarVersion) Color(0xFF1E88E5) else null
+                        ) { selectVersion(true) }
+                    )
                 }
-                Row(modifier = Modifier.padding(start = 8.dp)) {
-                    Button(
-                        onClick = { selectVersion(false) },
-                        enabled = audioFile != null && useGuitarVersion,
-                        modifier = Modifier.padding(end = 4.dp)
-                    ) {
-                        Text("Studio")
-                    }
-                    Button(
-                        onClick = { selectVersion(true) },
-                        enabled = !useGuitarVersion
-                    ) {
-                        Text("Guitar")
-                    }
-                }
-            }
-            val currentAudioFile = if (useGuitarVersion) guitarAudioFile else audioFile
-            if (currentAudioFile != null) {
-                Button(
-                    onClick = {
-                        val player = mediaPlayer
-                        when {
-                            player == null -> {
-                                mediaPlayer = MediaPlayer().apply {
-                                    setDataSource(currentAudioFile.absolutePath)
-                                    setOnCompletionListener { isPlayingAudio = false }
-                                    prepare()
-                                    start()
+                if (currentAudioFile != null) {
+                    add(
+                        IconAction(
+                            glyph = if (isPlayingAudio) "⏸" else "▶",
+                            description = if (isPlayingAudio) "Pause" else "Play"
+                        ) {
+                            val player = mediaPlayer
+                            when {
+                                player == null -> {
+                                    mediaPlayer = MediaPlayer().apply {
+                                        setDataSource(currentAudioFile.absolutePath)
+                                        setOnCompletionListener { isPlayingAudio = false }
+                                        prepare()
+                                        start()
+                                    }
+                                    isPlayingAudio = true
                                 }
-                                isPlayingAudio = true
-                            }
-                            isPlayingAudio -> {
-                                player.pause()
-                                isPlayingAudio = false
-                            }
-                            else -> {
-                                player.start()
-                                isPlayingAudio = true
+                                isPlayingAudio -> {
+                                    player.pause()
+                                    isPlayingAudio = false
+                                }
+                                else -> {
+                                    player.start()
+                                    isPlayingAudio = true
+                                }
                             }
                         }
-                    },
-                    modifier = Modifier.padding(start = 8.dp)
-                ) {
-                    Text(if (isPlayingAudio) "⏸ Pause" else "▶ Play")
-                }
-            } else {
-                Button(
-                    enabled = !isDownloading,
-                    onClick = { downloadFromInternet() },
-                    modifier = Modifier.padding(start = 8.dp)
-                ) {
-                    Text(if (isDownloading) "Downloading…" else "Download From Internet")
+                    )
+                } else {
+                    add(
+                        IconAction(
+                            glyph = "⬇",
+                            description = "Download from internet",
+                            enabled = !isDownloading,
+                            isLoading = isDownloading
+                        ) { downloadFromInternet() }
+                    )
                 }
             }
-        }
+        )
         downloadStatusMessage?.let {
             Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(top = 8.dp))
         }

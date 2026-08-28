@@ -8,10 +8,13 @@ Build and install the debug APK on a connected device/emulator:
 .\gradlew.bat installDebug
 ```
 
-`songs.db` is bundled as an asset (`app/src/main/assets/songs.db`) and gets
-seeded to the device automatically on first run — see
-`LocalDatabase.kt`. To ship a newer `songs.db`, copy it over
-`app/src/main/assets/songs.db` before building.
+There is one `songs.db`: the copy at the repo root. The build stamps it into
+the APK's assets automatically (`syncSeedDatabase` in `app/build.gradle.kts`),
+and it's seeded to the device on first run — see `LocalDatabase.kt`.
+`app/src/main/assets/songs.db` is generated and gitignored; don't edit or
+commit it. To ship a newer database, just update the repo-root `songs.db` and
+build. To update a device without reinstalling, `adb push songs.db` to
+`/sdcard/Android/data/com.songerizer/files/songs.db` (or use the Admin screen).
 
 ## Pushing mp3 files to a device
 
@@ -28,7 +31,8 @@ except letters and digits stripped, e.g. "All The Faces" -> `AllTheFaces.mp3`).
 
 To push the mp3s after building/installing:
 
-1. Put the mp3 files in `backup\MP3 Files\` (already gitignored).
+1. Keep the mp3 files in `audio\` (gitignored — this is the working set,
+   including the `*_guitar.mp3` backing tracks).
 2. Connect the device via USB with USB debugging enabled, and confirm it's
    visible:
    ```powershell
@@ -39,9 +43,9 @@ To push the mp3s after building/installing:
    .\push_audio.ps1
    ```
 
-This pushes every mp3 in `backup\MP3 Files\` to the device's audio folder.
-It doesn't require a reinstall — rerun it any time the mp3 collection
-changes.
+This pushes every mp3 in `audio\` to the device's audio folder. It doesn't
+require a reinstall — rerun it any time the mp3 collection changes. (The Admin
+screen's backup/restore does the same over USB without a script.)
 
 ### Typical workflow after a build
 

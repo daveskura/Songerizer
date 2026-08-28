@@ -36,19 +36,15 @@ Both scripts write to the repo-root DB at
 
 ## 4. Push the updated DB to where the app reads it
 
-The scripts alone don't update the app - do one or both of these:
+The scripts write only the repo-root `songs.db`. To get it onto a device:
 
-- **Bundled asset** (so a fresh install seeds correctly):
+```bash
+adb push songs.db /sdcard/Android/data/com.songerizer/files/songs.db
+adb shell am force-stop com.songerizer
+```
 
-  ```bash
-  cp songs.db ../app/src/main/assets/songs.db
-  ```
+Then relaunch the app. (Or use the app's Admin screen to restore it over USB.)
 
-- **Connected tablet** (no reinstall needed):
-
-  ```bash
-  adb push songs.db /sdcard/Android/data/com.songerizer/files/songs.db
-  adb shell am force-stop com.songerizer
-  ```
-
-  Then relaunch the app.
+Fresh installs are handled automatically — the build copies the repo-root
+`songs.db` into the APK's assets (`syncSeedDatabase` in `app/build.gradle.kts`),
+so there's no separate `app/src/main/assets/songs.db` to update by hand.

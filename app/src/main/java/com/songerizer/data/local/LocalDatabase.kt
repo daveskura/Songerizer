@@ -68,6 +68,18 @@ class LocalDatabase(context: Context) {
         )
     }
 
+    /**
+     * Flushes the write-ahead log back into songs.db so the single file is self-contained --
+     * used by the Admin backup so the copied .db doesn't need its -wal/-shm siblings. Safe to
+     * call even if WAL isn't in use; failures (e.g. a concurrent writer) are non-fatal.
+     */
+    fun checkpoint() {
+        try {
+            database.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+        } catch (_: Exception) {
+        }
+    }
+
     /** Resolves songs.db, seeding it from the bundled asset on first run, without opening it. */
     fun ensureDbFile(): File {
         val dbFile = resolveDbFile()
