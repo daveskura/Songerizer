@@ -7,7 +7,7 @@ batch_processing/.venv
 batch_processing/__pycache__
 
 *.lock
-/.gradle/configuration-cache
-/.gradle/9.5.0/executionHistory
+/.gradle/
+/build/
 /.idea/caches
-/.gradle/configuration-cache
+/.idea/workspace.xml
