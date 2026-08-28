@@ -50,7 +50,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -65,6 +67,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -92,6 +95,7 @@ import com.songerizer.data.local.guitarAudioFileFor
 import com.songerizer.data.local.recordingSlots
 import com.songerizer.data.model.Playlist
 import com.songerizer.data.model.Song
+import com.songerizer.data.remote.GeminiClient
 import com.songerizer.data.remote.YouTubeSearchResult
 import com.songerizer.data.remote.downloadYouTubeAudio
 import com.songerizer.data.remote.searchYouTube
@@ -1092,6 +1096,7 @@ private fun PlaylistPickRow(song: Song, checked: Boolean, onToggle: () -> Unit) 
  * is the only place that needs a found video: it searches, then lets you fill in/edit the
  * title, artist, capo and lyrics before saving the video's audio + those details as a song.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RockyokieScreen(
     songRepository: SongRepository,
@@ -1203,7 +1208,23 @@ private fun RockyokieScreen(
     var capo by remember(youTubeResult) { mutableStateOf("") }
     var content by remember(youTubeResult) { mutableStateOf("") }
     var isSaving by remember { mutableStateOf(false) }
+    var isAskingGemini by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    fun fetchLyricsFromGemini() {
+        if (title.isBlank()) {
+            statusMessage = "Enter a title first."
+            return
+        }
+        isAskingGemini = true
+        statusMessage = null
+        scope.launch {
+            fetchLyricsAndChordsFromGemini(title, artist)
+                .onSuccess { content = it }
+                .onFailure { statusMessage = "Gemini request failed: ${it.message}" }
+            isAskingGemini = false
+        }
+    }
 
     Column(modifier = modifier.fillMaxHeight()) {
         Text(
@@ -1251,58 +1272,74 @@ private fun RockyokieScreen(
             Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
         }
 
-        Button(
-            enabled = !isSaving && title.isNotBlank(),
-            onClick = {
-                isSaving = true
-                statusMessage = null
-                scope.launch {
-                    val audioFile = audioFileFor(context, title)
-                    if (audioFile == null) {
-                        statusMessage = "Save failed: couldn't resolve a file name for this title"
-                        isSaving = false
-                        return@launch
-                    }
-                    downloadYouTubeAudio(youTubeResult.url, audioFile)
-                        .onSuccess {
-                            try {
-                                val songId = songRepository.upsertSong(
-                                    originalTitle = null,
-                                    title = title,
-                                    artist = artist,
-                                    capo = capo,
-                                    content = content
-                                )
-                                val embedding = withContext(Dispatchers.Default) {
-                                    miniLmEmbedder().embedSong(title, artist, songKey = null, capo = capo, content = content)
-                                }
-                                einsteinRepository.upsertEmbedding(songId, embedding)
-                                statusMessage = "Saved."
-                            } catch (e: Exception) {
-                                statusMessage = "Saved audio, but DB save failed: ${e.message}"
-                            }
+        val actions = buildList {
+            // Back always comes first (bottom-left), same as every other screen.
+            add(IconAction(glyph = "←", description = "Back") { selectedResult = null })
+            add(
+                IconAction(
+                    glyph = "✨",
+                    description = "Ask Gemini for lyrics & chords",
+                    enabled = !isAskingGemini,
+                    isLoading = isAskingGemini
+                ) { fetchLyricsFromGemini() }
+            )
+            add(
+                IconAction(
+                    glyph = "💾",
+                    description = "Save",
+                    enabled = !isSaving && title.isNotBlank(),
+                    isLoading = isSaving
+                ) {
+                    isSaving = true
+                    statusMessage = null
+                    scope.launch {
+                        val audioFile = audioFileFor(context, title)
+                        if (audioFile == null) {
+                            statusMessage = "Save failed: couldn't resolve a file name for this title"
+                            isSaving = false
+                            return@launch
                         }
-                        .onFailure { statusMessage = "Download failed: ${it.message}" }
-                    isSaving = false
+                        downloadYouTubeAudio(youTubeResult.url, audioFile)
+                            .onSuccess {
+                                try {
+                                    val songId = songRepository.upsertSong(
+                                        originalTitle = null,
+                                        title = title,
+                                        artist = artist,
+                                        capo = capo,
+                                        content = content
+                                    )
+                                    val embedding = withContext(Dispatchers.Default) {
+                                        miniLmEmbedder().embedSong(title, artist, songKey = null, capo = capo, content = content)
+                                    }
+                                    einsteinRepository.upsertEmbedding(songId, embedding)
+                                    statusMessage = "Saved."
+                                } catch (e: Exception) {
+                                    statusMessage = "Saved audio, but DB save failed: ${e.message}"
+                                }
+                            }
+                            .onFailure { statusMessage = "Download failed: ${it.message}" }
+                        isSaving = false
+                    }
                 }
-            }
-        ) {
-            Text(if (isSaving) "Saving…" else "Save")
-        }
-        Button(
-            onClick = {
-                try {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, youTubeResult.url.toUri()))
-                } catch (e: ActivityNotFoundException) {
-                    statusMessage = "No browser or YouTube app installed to open this link"
+            )
+            add(
+                IconAction(glyph = "▶", description = "Watch on YouTube", containerColor = Color(0xFFFF0000)) {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, youTubeResult.url.toUri()))
+                    } catch (e: ActivityNotFoundException) {
+                        statusMessage = "No browser or YouTube app installed to open this link"
+                    }
                 }
-            },
-            modifier = Modifier.padding(top = 8.dp)
-        ) {
-            Text("▶ Watch on YouTube")
+            )
         }
-        Button(onClick = { selectedResult = null }, modifier = Modifier.padding(top = 8.dp)) {
-            Text("Back")
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            actions.forEach { action -> IconActionButton(action) }
         }
     }
 }
@@ -1338,6 +1375,7 @@ private val COMMON_CHORD_PROGRESSIONS = listOf(
     ChordProgression("I – I – I – I – IV – IV – I – I – V – IV – I – V", "12-bar blues in C", "The blues/boogie backbone; use for blues, rockabilly, or a bluesy jam section.")
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DylanScreen(
     songRepository: SongRepository,
@@ -1356,7 +1394,25 @@ private fun DylanScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showChordProgressions by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var isAskingGemini by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+    var isDeleting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    fun fetchLyricsFromGemini() {
+        if (title.isBlank()) {
+            statusMessage = "Enter a title first."
+            return
+        }
+        isAskingGemini = true
+        statusMessage = null
+        scope.launch {
+            fetchLyricsAndChordsFromGemini(title, artist)
+                .onSuccess { content = it }
+                .onFailure { statusMessage = "Gemini request failed: ${it.message}" }
+            isAskingGemini = false
+        }
+    }
 
     if (showDeleteDialog && originalTitle != null && songToEdit != null) {
         AlertDialog(
@@ -1365,21 +1421,32 @@ private fun DylanScreen(
             text = { Text("This permanently deletes \"$originalTitle\". This can't be undone.") },
             confirmButton = {
                 Button(
+                    enabled = !isDeleting,
                     onClick = {
-                        showDeleteDialog = false
+                        isDeleting = true
                         scope.launch {
                             songRepository.deleteSong(originalTitle)
                             einsteinRepository.deleteEmbedding(songToEdit.id)
+                            isDeleting = false
+                            showDeleteDialog = false
                             onBack(null)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935))
                 ) {
-                    Text("Delete")
+                    if (isDeleting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        Text("Delete")
+                    }
                 }
             },
             dismissButton = {
-                Button(onClick = { showDeleteDialog = false }) { Text("Cancel") }
+                Button(enabled = !isDeleting, onClick = { showDeleteDialog = false }) { Text("Cancel") }
             }
         )
     }
@@ -1439,37 +1506,43 @@ private fun DylanScreen(
             Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Back always comes first (bottom-left) and stays its natural size -- unweighted,
-            // like every other screen's Back button -- so it doesn't stretch just because it
-            // shares this row with other actions.
-            Button(
-                onClick = {
+        val actions = buildList {
+            // Back always comes first (bottom-left), same as every other screen.
+            add(
+                IconAction(glyph = "←", description = "Back") {
                     onBack(songToEdit?.copy(title = title, artist = artist, capo = capo, content = content, rank = rank))
                 }
-            ) {
-                Text("Back")
-            }
+            )
             if (originalTitle != null) {
-                Button(
-                    onClick = { showDeleteDialog = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE53935))
+                add(
+                    IconAction(glyph = "🗑", description = "Delete", containerColor = Color(0xFFE53935)) {
+                        showDeleteDialog = true
+                    }
+                )
+            }
+            add(
+                IconAction(
+                    glyph = "✨",
+                    description = "Ask Gemini for lyrics & chords",
+                    enabled = !isAskingGemini,
+                    isLoading = isAskingGemini
+                ) { fetchLyricsFromGemini() }
+            )
+            add(
+                IconAction(
+                    glyph = "🎼",
+                    description = if (showChordProgressions) "Hide chord progressions" else "Suggest chord progressions",
+                    containerColor = if (showChordProgressions) Color(0xFF1E88E5) else null
+                ) { showChordProgressions = !showChordProgressions }
+            )
+            add(
+                IconAction(
+                    glyph = "💾",
+                    description = if (originalTitle != null) "Update" else "Save",
+                    enabled = title.isNotBlank() && !isSaving,
+                    isLoading = isSaving
                 ) {
-                    Text("Delete")
-                }
-            }
-            Button(
-                onClick = { showChordProgressions = !showChordProgressions },
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(if (showChordProgressions) "Hide Chords" else "Suggest Chords")
-            }
-            Button(
-                enabled = title.isNotBlank(),
-                onClick = {
+                    isSaving = true
                     scope.launch {
                         try {
                             val songId = songRepository.upsertSong(
@@ -1500,13 +1573,20 @@ private fun DylanScreen(
                             statusMessage = "Saved."
                         } catch (e: Exception) {
                             statusMessage = "Save failed: ${e.message}"
+                        } finally {
+                            isSaving = false
                         }
                     }
-                },
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(if (originalTitle != null) "Update" else "Save")
-            }
+                }
+            )
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            actions.forEach { action -> IconActionButton(action) }
         }
 
         if (showChordProgressions) {
@@ -1525,6 +1605,61 @@ private fun DylanScreen(
                     )
                     Text(text = entry.useWhen, fontSize = 14.sp, modifier = Modifier.padding(bottom = 10.dp))
                 }
+            }
+        }
+    }
+}
+
+private suspend fun fetchLyricsAndChordsFromGemini(title: String, artist: String): Result<String> {
+    val prompt = buildString {
+        append("Give me the full lyrics and guitar chords for the song \"")
+        append(title)
+        append("\"")
+        if (artist.isNotBlank()) append(" by $artist")
+        append(". Put each chord in square brackets immediately before the lyric syllable it's ")
+        append("played on, e.g. \"[G]Well it's a [D]long way from...\". Reply with only the ")
+        append("lyrics and chords -- no commentary, headers, or explanation.")
+    }
+    return GeminiClient.generateContent(prompt).map { it.trim() }
+}
+
+private data class IconAction(
+    val glyph: String,
+    val description: String,
+    val enabled: Boolean = true,
+    val isLoading: Boolean = false,
+    val containerColor: Color? = null,
+    val onClick: () -> Unit
+)
+
+@Composable
+private fun IconActionButton(action: IconAction) {
+    val contentColor = if (action.containerColor != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(
+        onClick = action.onClick,
+        enabled = action.enabled && !action.isLoading,
+        shape = RoundedCornerShape(8.dp),
+        tonalElevation = 2.dp,
+        color = action.containerColor ?: MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier
+            .size(width = 52.dp, height = 44.dp)
+            .alpha(if (action.enabled) 1f else 0.4f)
+            .semantics { contentDescription = if (action.isLoading) "${action.description} (working)" else action.description }
+    ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (action.isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = contentColor
+                )
+            } else {
+                Text(
+                    text = action.glyph,
+                    fontSize = 18.sp,
+                    color = contentColor,
+                    textAlign = TextAlign.Center
+                )
             }
         }
     }

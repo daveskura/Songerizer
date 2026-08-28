@@ -8,7 +8,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-private const val GEMINI_MODEL = "gemini-2.5-flash"
+private const val GEMINI_MODEL = "gemini-3.6-flash"
 private const val GEMINI_ENDPOINT =
     "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_MODEL:generateContent"
 
