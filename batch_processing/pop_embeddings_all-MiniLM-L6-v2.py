@@ -12,6 +12,13 @@ Changes vs. the original:
   3. Prepends "Title / Artist / Key / Capo" context to every chunk, then
      mean-pools (averages) the chunk embeddings into a single 384-dim
      vector per song, re-normalized to unit length.
+  4. Also prepends Genre / Album / Year / Composer / Album artist / Length
+     when a song has them (populated via the app's Admin > "Enrich song
+     metadata" passes) -- these carry real semantic signal for search. The
+     other technical audio properties (bitrate, sample rate, channels, file
+     size) and catalog-position fields (track/disc number) are deliberately
+     left out of the embedded text; they're not descriptive of a song's
+     content.
 
 Storage format is unchanged - still one 384-float vector per song in
 song_vectors - so this is a drop-in replacement, just re-run with --force
@@ -76,7 +83,15 @@ def chunk_words(text, chunk_size=CHUNK_SIZE_WORDS, overlap=CHUNK_OVERLAP_WORDS):
     return chunks
 
 
+def format_duration(duration_ms):
+    total_seconds = int(duration_ms) // 1000
+    return f"{total_seconds // 60}:{total_seconds % 60:02d}"
+
+
 def build_header(song):
+    # Keep this in lockstep with MiniLmEmbedder.buildSongHeader (same fields, same order) in
+    # app/src/main/java/com/songerizer/ml/MiniLmEmbedder.kt, so on-device and offline-batch
+    # embeddings land in the same vector space.
     lines = [f"Title: {song['title']}"]
     if song["artist"]:
         lines.append(f"Artist: {song['artist']}")
@@ -84,6 +99,18 @@ def build_header(song):
         lines.append(f"Key: {song['song_key']}")
     if song["capo"]:
         lines.append(f"Capo: {song['capo']}")
+    if song["genre"]:
+        lines.append(f"Genre: {song['genre']}")
+    if song["album"]:
+        lines.append(f"Album: {song['album']}")
+    if song["year"]:
+        lines.append(f"Year: {song['year']}")
+    if song["composer"]:
+        lines.append(f"Composer: {song['composer']}")
+    if song["album_artist"] and song["album_artist"].lower() != (song["artist"] or "").lower():
+        lines.append(f"Album artist: {song['album_artist']}")
+    if song["duration_ms"]:
+        lines.append(f"Length: {format_duration(song['duration_ms'])}")
     return "\n".join(lines)
 
 
@@ -163,7 +190,10 @@ def main():
         print(f"{len(already_embedded)} song(s) already have embeddings - these will be skipped.")
         print("(Pass --force to re-embed everything with the improved chunking/chord-stripping.)")
 
-    songs = conn.execute("SELECT id, title, artist, song_key, capo, content FROM songs;").fetchall()
+    songs = conn.execute(
+        "SELECT id, title, artist, song_key, capo, content, genre, album, year, composer, "
+        "album_artist, duration_ms FROM songs;"
+    ).fetchall()
     to_embed = [s for s in songs if force or s["id"] not in already_embedded]
 
     print(f"Found {len(songs)} song(s) total; {len(to_embed)} to embed.")

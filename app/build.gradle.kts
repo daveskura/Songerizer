@@ -13,6 +13,9 @@ val localProperties = Properties().apply {
         localPropertiesFile.inputStream().use { load(it) }
     }
 }
+val anthropicApiKey: String = localProperties.getProperty("ANTHROPIC_API_KEY", "")
+// Kept alongside ANTHROPIC_API_KEY -- lyrics/chords fetch and descriptive-tag enrichment moved
+// to Claude, but this stays wired up for other, non-GeminiClient Gemini usage.
 val geminiApiKey: String = localProperties.getProperty("GEMINI_API_KEY", "")
 
 // versionCode/versionPatch live here (not hardcoded below) so installDebug/installRelease
@@ -81,6 +84,7 @@ android {
         versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "ANTHROPIC_API_KEY", "\"$anthropicApiKey\"")
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
         // Stamped automatically at build time -- no manual edits needed.
         buildConfigField("String", "BUILD_DATE", "\"${SimpleDateFormat("yyyy-MM-dd").format(Date())}\"")

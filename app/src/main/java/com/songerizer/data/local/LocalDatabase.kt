@@ -38,7 +38,8 @@ class LocalDatabase(context: Context) {
             emptyList<SQLiteFunction>(),
             listOfNotNull(vectorExtension())
         )
-        SQLiteDatabase.openDatabase(config, null, DefaultDatabaseErrorHandler()).also { ensurePlaylistSchema(it) }
+        SQLiteDatabase.openDatabase(config, null, DefaultDatabaseErrorHandler())
+            .also { ensurePlaylistSchema(it); ensureSongMetadataColumns(it) }
     }
 
     // Playlists are app-managed data, not part of songs.db's seeded/pushed content, so the
@@ -66,6 +67,42 @@ class LocalDatabase(context: Context) {
             )
             """.trimIndent()
         )
+    }
+
+    // Technical audio properties (filled locally from each song's mp3, see
+    // TechnicalMetadataExtractor) and descriptive tags (filled via Claude, see
+    // DescriptiveTagFetcher) that don't exist in the shipped songs.db asset yet.
+    // metadata_fetched_at is null until a descriptive-tag lookup has been attempted for that
+    // song (success or not) -- see SongRepository.getSongsNeedingDescriptiveTags -- so repeated
+    // enrichment runs make progress across the library instead of repeating the same songs.
+    private val SONG_METADATA_COLUMNS = listOf(
+        "bitrate_kbps" to "INTEGER",
+        "sample_rate_hz" to "INTEGER",
+        "channels" to "INTEGER",
+        "duration_ms" to "INTEGER",
+        "file_size_bytes" to "INTEGER",
+        "album" to "TEXT",
+        "track_number" to "INTEGER",
+        "year" to "INTEGER",
+        "genre" to "TEXT",
+        "album_artist" to "TEXT",
+        "composer" to "TEXT",
+        "disc_number" to "INTEGER",
+        "metadata_fetched_at" to "TIMESTAMP"
+    )
+
+    // songs.db is a pre-built asset with no version-based migration system, and SQLite has no
+    // "ADD COLUMN IF NOT EXISTS" -- so this checks PRAGMA table_info for what's already there
+    // and only alters in whatever's missing, idempotently, every time the DB opens.
+    private fun ensureSongMetadataColumns(db: SQLiteDatabase) {
+        val existing = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info(songs)", null).use { cursor ->
+            val nameIndex = cursor.getColumnIndexOrThrow("name")
+            while (cursor.moveToNext()) existing.add(cursor.getString(nameIndex))
+        }
+        SONG_METADATA_COLUMNS.forEach { (name, type) ->
+            if (name !in existing) db.execSQL("ALTER TABLE songs ADD COLUMN $name $type")
+        }
     }
 
     /**

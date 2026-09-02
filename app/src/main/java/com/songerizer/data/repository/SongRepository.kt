@@ -1,6 +1,5 @@
 package com.songerizer.data.repository
 
-import android.database.Cursor
 import com.songerizer.data.local.LocalDatabase
 import com.songerizer.data.model.Song
 import kotlinx.coroutines.Dispatchers
@@ -11,7 +10,7 @@ class SongRepository(private val localDatabase: LocalDatabase) {
     suspend fun getAllSongs(szOrderBy: String): List<Song> = withContext(Dispatchers.IO) {
         val songs = mutableListOf<Song>()
         localDatabase.database.rawQuery(
-            "SELECT id, title, artist, content, song_key, capo, `rank` FROM songs ORDER BY $szOrderBy",
+            "SELECT $SONG_COLUMNS FROM songs ORDER BY $szOrderBy",
             null
         ).use { cursor ->
             while (cursor.moveToNext()) {
@@ -24,7 +23,7 @@ class SongRepository(private val localDatabase: LocalDatabase) {
     suspend fun getRankedSongs(szRank: String, szSortOrder: String): List<Song> = withContext(Dispatchers.IO) {
         val songs = mutableListOf<Song>()
         localDatabase.database.rawQuery(
-            "SELECT id, title, artist, content, song_key, capo, `rank` FROM songs WHERE `rank` like ? ORDER BY $szSortOrder",
+            "SELECT $SONG_COLUMNS FROM songs WHERE `rank` like ? ORDER BY $szSortOrder",
             arrayOf(szRank)
         ).use { cursor ->
             while (cursor.moveToNext()) {
@@ -32,6 +31,104 @@ class SongRepository(private val localDatabase: LocalDatabase) {
             }
         }
         songs
+    }
+
+    /** Rows matching [filter], ordered by [orderBy] -- the no-prompt browse path for Einstein's Explore screen. */
+    suspend fun getFilteredSongs(filter: SongFilter, orderBy: String = "title COLLATE NOCASE"): List<Song> =
+        withContext(Dispatchers.IO) {
+            val (where, args) = filter.toSqlWhere()
+            val songs = mutableListOf<Song>()
+            localDatabase.database.rawQuery(
+                "SELECT $SONG_COLUMNS FROM songs WHERE $where ORDER BY $orderBy",
+                args.toTypedArray()
+            ).use { cursor ->
+                while (cursor.moveToNext()) songs.add(cursor.toSong())
+            }
+            songs
+        }
+
+    /** Distinct non-blank genres across the library, for Einstein's Explore filter chips. */
+    suspend fun getDistinctGenres(): List<String> = distinctColumn("genre")
+
+    /** Distinct non-blank song keys across the library, for Einstein's Explore filter chips. */
+    suspend fun getDistinctKeys(): List<String> = distinctColumn("song_key")
+
+    private suspend fun distinctColumn(column: String): List<String> = withContext(Dispatchers.IO) {
+        val values = mutableListOf<String>()
+        localDatabase.database.rawQuery(
+            "SELECT DISTINCT $column FROM songs WHERE $column IS NOT NULL AND $column != '' " +
+                "ORDER BY $column COLLATE NOCASE",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) values.add(cursor.getString(0))
+        }
+        values
+    }
+
+    /**
+     * Next batch of songs that haven't had a descriptive-tag lookup attempted yet (see
+     * DescriptiveTagFetcher) -- metadata_fetched_at is set by updateDescriptiveTags on success
+     * or markMetadataFetchAttempted on a permanent per-song failure, so repeated calls with the
+     * same limit walk the whole library in batches instead of repeating the same songs.
+     */
+    suspend fun getSongsNeedingDescriptiveTags(limit: Int): List<Song> = withContext(Dispatchers.IO) {
+        val songs = mutableListOf<Song>()
+        localDatabase.database.rawQuery(
+            "SELECT $SONG_COLUMNS FROM songs WHERE metadata_fetched_at IS NULL " +
+                "ORDER BY title COLLATE NOCASE LIMIT ?",
+            arrayOf(limit)
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                songs.add(cursor.toSong())
+            }
+        }
+        songs
+    }
+
+    // Note: this UPDATE (like updateDescriptiveTags/markMetadataFetchAttempted below) fires
+    // songs_fts's songs_au trigger even though title/artist/content aren't touched -- harmless,
+    // just a redundant FTS re-sync (see batch_processing/setup_fts_search.py).
+    suspend fun updateTechnicalProperties(
+        songId: Int,
+        bitrateKbps: Int?,
+        sampleRateHz: Int?,
+        channels: Int?,
+        durationMs: Long?,
+        fileSizeBytes: Long?
+    ) = withContext(Dispatchers.IO) {
+        localDatabase.database.execSQL(
+            "UPDATE songs SET bitrate_kbps = ?, sample_rate_hz = ?, channels = ?, " +
+                "duration_ms = ?, file_size_bytes = ? WHERE id = ?",
+            arrayOf(bitrateKbps, sampleRateHz, channels, durationMs, fileSizeBytes, songId)
+        )
+    }
+
+    suspend fun updateDescriptiveTags(
+        songId: Int,
+        album: String?,
+        trackNumber: Int?,
+        year: Int?,
+        genre: String?,
+        albumArtist: String?,
+        composer: String?,
+        discNumber: Int?
+    ) = withContext(Dispatchers.IO) {
+        localDatabase.database.execSQL(
+            "UPDATE songs SET album = ?, track_number = ?, year = ?, genre = ?, " +
+                "album_artist = ?, composer = ?, disc_number = ?, metadata_fetched_at = CURRENT_TIMESTAMP " +
+                "WHERE id = ?",
+            arrayOf(album, trackNumber, year, genre, albumArtist, composer, discNumber, songId)
+        )
+    }
+
+    // Used when Claude responded but its answer couldn't be parsed for this song -- marks the
+    // lookup as attempted so getSongsNeedingDescriptiveTags won't retry it forever, without
+    // writing any (unreliable) tag data.
+    suspend fun markMetadataFetchAttempted(songId: Int) = withContext(Dispatchers.IO) {
+        localDatabase.database.execSQL(
+            "UPDATE songs SET metadata_fetched_at = CURRENT_TIMESTAMP WHERE id = ?",
+            arrayOf(songId)
+        )
     }
 
     suspend fun updateLastViewed(title: String) = withContext(Dispatchers.IO) {
@@ -98,14 +195,4 @@ class SongRepository(private val localDatabase: LocalDatabase) {
     suspend fun deleteSong(title: String) = withContext(Dispatchers.IO) {
         localDatabase.database.execSQL("DELETE FROM songs WHERE title = ?", arrayOf(title))
     }
-
-    private fun Cursor.toSong() = Song(
-        id = getInt(getColumnIndexOrThrow("id")),
-        title = getString(getColumnIndexOrThrow("title")) ?: "",
-        artist = getString(getColumnIndexOrThrow("artist")) ?: "",
-        content = getString(getColumnIndexOrThrow("content")) ?: "",
-        songKey = getString(getColumnIndexOrThrow("song_key")) ?: "",
-        capo = getString(getColumnIndexOrThrow("capo")) ?: "",
-        rank = getString(getColumnIndexOrThrow("rank")) ?: ""
-    )
 }

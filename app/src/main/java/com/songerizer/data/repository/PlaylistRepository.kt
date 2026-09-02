@@ -1,6 +1,5 @@
 package com.songerizer.data.repository
 
-import android.database.Cursor
 import com.songerizer.data.local.LocalDatabase
 import com.songerizer.data.model.Playlist
 import com.songerizer.data.model.Song
@@ -40,7 +39,7 @@ class PlaylistRepository(private val localDatabase: LocalDatabase) {
     suspend fun getSongsForPlaylist(playlistId: Int): List<Song> = withContext(Dispatchers.IO) {
         val songs = mutableListOf<Song>()
         val sql = """
-            SELECT songs.id, songs.title, songs.artist, songs.content, songs.song_key, songs.capo
+            SELECT ${SONG_COLUMNS.split(", ").joinToString(", ") { "songs.$it" }}
             FROM playlist_songs
             JOIN songs ON songs.id = playlist_songs.song_id
             WHERE playlist_songs.playlist_id = ?
@@ -97,13 +96,4 @@ class PlaylistRepository(private val localDatabase: LocalDatabase) {
             )
         }
     }
-
-    private fun Cursor.toSong() = Song(
-        id = getInt(getColumnIndexOrThrow("id")),
-        title = getString(getColumnIndexOrThrow("title")) ?: "",
-        artist = getString(getColumnIndexOrThrow("artist")) ?: "",
-        content = getString(getColumnIndexOrThrow("content")) ?: "",
-        songKey = getString(getColumnIndexOrThrow("song_key")) ?: "",
-        capo = getString(getColumnIndexOrThrow("capo")) ?: ""
-    )
 }

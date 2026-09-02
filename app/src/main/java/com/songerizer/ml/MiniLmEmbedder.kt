@@ -25,8 +25,20 @@ class MiniLmEmbedder private constructor(
      * the same vector space as songs embedded by the offline script, and Einstein search can
      * find it immediately instead of only after the next batch run.
      */
-    fun embedSong(title: String, artist: String?, songKey: String?, capo: String?, content: String?): FloatArray {
-        val header = buildSongHeader(title, artist, songKey, capo)
+    fun embedSong(
+        title: String,
+        artist: String?,
+        songKey: String?,
+        capo: String?,
+        content: String?,
+        genre: String? = null,
+        album: String? = null,
+        year: Int? = null,
+        composer: String? = null,
+        albumArtist: String? = null,
+        durationMs: Long? = null
+    ): FloatArray {
+        val header = buildSongHeader(title, artist, songKey, capo, genre, album, year, composer, albumArtist, durationMs)
         val lyricsClean = stripChords(content ?: "")
         val chunks = if (lyricsClean.isEmpty()) {
             listOf(header)
@@ -90,12 +102,47 @@ class MiniLmEmbedder private constructor(
         return mean
     }
 
-    private fun buildSongHeader(title: String, artist: String?, songKey: String?, capo: String?): String {
+    // Genre/album/year/composer/album-artist come from Claude-fetched descriptive tags (see
+    // DescriptiveTagFetcher/SongRepository.updateDescriptiveTags), and Length from the mp3's
+    // own header (see TechnicalMetadataExtractor) -- all included here because they carry real
+    // semantic signal for search. The other technical audio properties (bitrate, sample rate,
+    // channels, file size) and catalog-position fields (track/disc number) are deliberately
+    // NOT embedded -- they're not descriptive of a song's content, just noise for a semantic
+    // vector.
+    //
+    // This header format must stay in lockstep with build_header() in
+    // batch_processing/pop_embeddings_all-MiniLM-L6-v2.py -- same fields, same order -- so
+    // on-device and offline-batch embeddings land in the same vector space.
+    private fun buildSongHeader(
+        title: String,
+        artist: String?,
+        songKey: String?,
+        capo: String?,
+        genre: String?,
+        album: String?,
+        year: Int?,
+        composer: String?,
+        albumArtist: String?,
+        durationMs: Long?
+    ): String {
         val lines = mutableListOf("Title: $title")
         if (!artist.isNullOrEmpty()) lines.add("Artist: $artist")
         if (!songKey.isNullOrEmpty()) lines.add("Key: $songKey")
         if (!capo.isNullOrEmpty()) lines.add("Capo: $capo")
+        if (!genre.isNullOrEmpty()) lines.add("Genre: $genre")
+        if (!album.isNullOrEmpty()) lines.add("Album: $album")
+        if (year != null && year > 0) lines.add("Year: $year")
+        if (!composer.isNullOrEmpty()) lines.add("Composer: $composer")
+        if (!albumArtist.isNullOrEmpty() && !albumArtist.equals(artist, ignoreCase = true)) {
+            lines.add("Album artist: $albumArtist")
+        }
+        if (durationMs != null && durationMs > 0) lines.add("Length: ${formatDuration(durationMs)}")
         return lines.joinToString("\n")
+    }
+
+    private fun formatDuration(durationMs: Long): String {
+        val totalSeconds = durationMs / 1000
+        return "${totalSeconds / 60}:${(totalSeconds % 60).toString().padStart(2, '0')}"
     }
 
     // Matches [C], [G7], [Am7], etc. -- MiniLM wasn't trained on chord markup, so stripping it

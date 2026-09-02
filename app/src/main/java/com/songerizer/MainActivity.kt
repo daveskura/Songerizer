@@ -21,6 +21,8 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -40,6 +42,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -52,7 +55,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -65,6 +70,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,6 +88,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -89,7 +96,10 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import com.songerizer.admin.AdminServer
+import com.songerizer.admin.SqlConsole
+import com.songerizer.admin.SqlOutcome
 import com.songerizer.data.local.LocalDatabase
+import com.songerizer.data.local.TechnicalMetadataExtractor
 import com.songerizer.data.local.audioFileFor
 import com.songerizer.data.local.findAudioFile
 import com.songerizer.data.local.findGuitarAudioFile
@@ -97,12 +107,15 @@ import com.songerizer.data.local.guitarAudioFileFor
 import com.songerizer.data.local.recordingSlots
 import com.songerizer.data.model.Playlist
 import com.songerizer.data.model.Song
-import com.songerizer.data.remote.GeminiClient
+import com.songerizer.data.remote.ClaudeClient
+import com.songerizer.data.remote.DescriptiveTagFetcher
+import com.songerizer.data.remote.DescriptiveTagResult
 import com.songerizer.data.remote.YouTubeSearchResult
 import com.songerizer.data.remote.downloadYouTubeAudio
 import com.songerizer.data.remote.searchYouTube
 import com.songerizer.data.repository.EinsteinRepository
 import com.songerizer.data.repository.PlaylistRepository
+import com.songerizer.data.repository.SongFilter
 import com.songerizer.data.repository.SongMatch
 import com.songerizer.data.repository.SongRepository
 import com.songerizer.data.repository.StatsRepository
@@ -235,6 +248,7 @@ fun SongerizerApp(
         MenuOption.ABOUT -> AboutScreen(onBack = { currentScreen = null }, modifier = modifier)
         MenuOption.ADMIN -> AdminScreen(
             localDatabase = localDatabase,
+            songRepository = songRepository,
             onBack = { currentScreen = null },
             modifier = modifier
         )
@@ -426,15 +440,140 @@ private fun AboutScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     }
 }
 
+// Adjustable: songs processed per tap of "Fetch descriptive tags via Claude", and the pause
+// between Claude calls to stay under the API's rate limit. Tune if quota/limits change.
+private const val DESCRIPTIVE_TAGS_BATCH_SIZE = 100
+private const val DESCRIPTIVE_TAGS_DELAY_MS = 4_000L
+
 @Composable
 private fun AdminScreen(
     localDatabase: LocalDatabase,
+    songRepository: SongRepository,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var running by remember { mutableStateOf(AdminServerHolder.isRunning) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showServer by remember { mutableStateOf(false) }
+
+    var sql by rememberSaveable { mutableStateOf("SELECT * FROM songs LIMIT 20") }
+    var outcome by remember { mutableStateOf<SqlOutcome?>(null) }
+    var queryRunning by remember { mutableStateOf(false) }
+
+    var showEnrichment by remember { mutableStateOf(false) }
+    var isEnrichingTechnical by remember { mutableStateOf(false) }
+    var technicalProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var technicalStatusMessage by remember { mutableStateOf<String?>(null) }
+    var isEnrichingDescriptive by remember { mutableStateOf(false) }
+    var descriptiveProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var descriptiveStatusMessage by remember { mutableStateOf<String?>(null) }
+
+    fun runSql() {
+        if (sql.isBlank() || queryRunning) return
+        queryRunning = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { SqlConsole.run(localDatabase.database, sql) }
+            outcome = result
+            queryRunning = false
+        }
+    }
+
+    // Local-only pass -- reads bitrate/sample rate/channels/duration/file size straight off
+    // each song's mp3 (see TechnicalMetadataExtractor), no network involved, so the whole
+    // library is reprocessed every tap rather than needing batching/rate limiting.
+    fun runTechnicalEnrichment() {
+        isEnrichingTechnical = true
+        technicalStatusMessage = null
+        scope.launch {
+            try {
+                val songs = songRepository.getAllSongs("title COLLATE NOCASE")
+                var updated = 0
+                var missingAudio = 0
+                songs.forEachIndexed { index, song ->
+                    technicalProgress = (index + 1) to songs.size
+                    val audioFile = findAudioFile(context, song.title)
+                    if (audioFile == null) {
+                        missingAudio++
+                    } else {
+                        val properties = withContext(Dispatchers.IO) {
+                            TechnicalMetadataExtractor.extract(audioFile)
+                        }
+                        songRepository.updateTechnicalProperties(
+                            songId = song.id,
+                            bitrateKbps = properties.bitrateKbps,
+                            sampleRateHz = properties.sampleRateHz,
+                            channels = properties.channels,
+                            durationMs = properties.durationMs,
+                            fileSizeBytes = properties.fileSizeBytes
+                        )
+                        updated++
+                    }
+                }
+                technicalStatusMessage = "Updated $updated song(s); $missingAudio had no local audio file."
+            } catch (e: Exception) {
+                technicalStatusMessage = "Failed: ${e.message}"
+            } finally {
+                isEnrichingTechnical = false
+                technicalProgress = null
+            }
+        }
+    }
+
+    // Claude-backed pass -- only processes DESCRIPTIVE_TAGS_BATCH_SIZE songs per tap (with a
+    // delay between calls) to stay under API rate limits, and only songs that haven't had a
+    // lookup attempted yet, so repeated taps walk the whole library instead of repeating songs.
+    fun runDescriptiveTagsEnrichment() {
+        isEnrichingDescriptive = true
+        descriptiveStatusMessage = null
+        scope.launch {
+            try {
+                val songs = songRepository.getSongsNeedingDescriptiveTags(DESCRIPTIVE_TAGS_BATCH_SIZE)
+                if (songs.isEmpty()) {
+                    descriptiveStatusMessage = "All songs already have descriptive tags."
+                    return@launch
+                }
+                var updated = 0
+                var skipped = 0
+                songs.forEachIndexed { index, song ->
+                    descriptiveProgress = (index + 1) to songs.size
+                    when (val result = DescriptiveTagFetcher.fetch(song.title, song.artist)) {
+                        is DescriptiveTagResult.Success -> {
+                            val tags = result.tags
+                            songRepository.updateDescriptiveTags(
+                                songId = song.id,
+                                album = tags.album,
+                                trackNumber = tags.trackNumber,
+                                year = tags.year,
+                                genre = tags.genre,
+                                albumArtist = tags.albumArtist,
+                                composer = tags.composer,
+                                discNumber = tags.discNumber
+                            )
+                            updated++
+                        }
+                        is DescriptiveTagResult.ParseFailed -> {
+                            songRepository.markMetadataFetchAttempted(song.id)
+                            skipped++
+                        }
+                        is DescriptiveTagResult.RequestFailed -> {
+                            descriptiveStatusMessage =
+                                "Stopped after $updated — Claude request failed: ${result.error.message}"
+                            return@launch
+                        }
+                    }
+                    if (index < songs.size - 1) delay(DESCRIPTIVE_TAGS_DELAY_MS)
+                }
+                descriptiveStatusMessage = "Updated $updated song(s); $skipped couldn't be parsed."
+            } catch (e: Exception) {
+                descriptiveStatusMessage = "Failed: ${e.message}"
+            } finally {
+                isEnrichingDescriptive = false
+                descriptiveProgress = null
+            }
+        }
+    }
 
     Column(modifier = modifier.fillMaxHeight()) {
         Text(
@@ -444,54 +583,142 @@ private fun AdminScreen(
             modifier = Modifier.padding(bottom = 8.dp)
         )
         Text(
-            text = "Back up / restore songs.db and the MP3s, and run SQL, from a browser on a " +
-                "USB-connected computer.",
-            fontSize = 15.sp,
-            modifier = Modifier.padding(bottom = 16.dp)
+            text = "Query songs.db directly. SELECT / WITH / PRAGMA / EXPLAIN return rows; " +
+                "anything else runs as a statement.",
+            fontSize = 14.sp,
+            modifier = Modifier.padding(bottom = 12.dp)
         )
 
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
+        OutlinedTextField(
+            value = sql,
+            onValueChange = { sql = it },
+            label = { Text("SQL") },
+            textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+            minLines = 2,
+            maxLines = 6,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(bottom = 8.dp)
         ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                Text(
-                    text = if (running) "● Server running" else "○ Server stopped",
-                    color = if (running) Color(0xFF43A047) else Color.Gray,
-                    fontWeight = FontWeight.Bold
-                )
-                if (running) {
-                    Text(
-                        text = "http://localhost:8080",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 16.sp,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                }
+            Button(onClick = { runSql() }, enabled = sql.isNotBlank() && !queryRunning) { Text("Run") }
+            if (queryRunning) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
             }
         }
 
-        Text("On the computer, once per session:", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        SelectionContainer {
-            Text(
-                text = "adb forward tcp:8080 tcp:8080",
+        when (val result = outcome) {
+            is SqlOutcome.Failure -> Text(
+                text = result.text,
+                color = Color(0xFFE53935),
                 fontFamily = FontFamily.Monospace,
-                fontSize = 14.sp,
-                modifier = Modifier.padding(vertical = 4.dp)
+                fontSize = 13.sp,
+                modifier = Modifier.padding(bottom = 8.dp)
             )
+            is SqlOutcome.Message -> Text(
+                text = result.text,
+                color = Color(0xFF43A047),
+                fontSize = 14.sp,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            is SqlOutcome.Rows -> SqlResultView(
+                rows = result,
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            )
+            null -> Unit
         }
+
+        if (outcome !is SqlOutcome.Rows) Spacer(modifier = Modifier.weight(1f))
+
         Text(
-            text = "then open http://localhost:8080 in a browser.",
+            text = if (showServer) "▾ Backup / restore over USB" else "▸ Backup / restore over USB",
             fontSize = 13.sp,
-            modifier = Modifier.padding(bottom = 8.dp)
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFF64B5F6),
+            modifier = Modifier
+                .clickable { showServer = !showServer }
+                .padding(vertical = 6.dp)
         )
-
-        error?.let {
-            Text(text = "Error: $it", color = Color(0xFFE53935), modifier = Modifier.padding(bottom = 8.dp))
+        if (showServer) {
+            Text(
+                text = if (running) "● Server running — http://localhost:8080" else "○ Server stopped",
+                color = if (running) Color(0xFF43A047) else Color.Gray,
+                fontSize = 13.sp,
+                fontFamily = FontFamily.Monospace
+            )
+            Text("On the computer, once per session:", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            SelectionContainer {
+                Text(
+                    text = "adb forward tcp:8080 tcp:8080",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(vertical = 2.dp)
+                )
+            }
+            Text(
+                text = "then open http://localhost:8080 in a browser.",
+                fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 4.dp)
+            )
+            error?.let {
+                Text(text = "Error: $it", color = Color(0xFFE53935), fontSize = 13.sp)
+            }
         }
 
-        Spacer(modifier = Modifier.weight(1f))
+        Text(
+            text = if (showEnrichment) "▾ Enrich song metadata" else "▸ Enrich song metadata",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFF64B5F6),
+            modifier = Modifier
+                .clickable { showEnrichment = !showEnrichment }
+                .padding(vertical = 6.dp)
+        )
+        if (showEnrichment) {
+            Text(
+                text = "Technical properties (bitrate, sample rate, channels, duration, file " +
+                    "size) are read straight off each song's local mp3 -- fast, no network. " +
+                    "Descriptive tags (album, genre, year, composer, etc.) come from Claude, " +
+                    "$DESCRIPTIVE_TAGS_BATCH_SIZE songs at a time to stay within rate limits -- " +
+                    "tap again to keep going through the rest of the library.",
+                fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(bottom = 4.dp)
+            ) {
+                Button(
+                    onClick = { runTechnicalEnrichment() },
+                    enabled = !isEnrichingTechnical
+                ) { Text("Fill technical properties") }
+                if (isEnrichingTechnical) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                }
+            }
+            (technicalStatusMessage ?: technicalProgress?.let { (done, total) -> "$done/$total…" })?.let {
+                Text(text = it, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(bottom = 4.dp)
+            ) {
+                Button(
+                    onClick = { runDescriptiveTagsEnrichment() },
+                    enabled = !isEnrichingDescriptive
+                ) { Text("Fetch descriptive tags via Claude") }
+                if (isEnrichingDescriptive) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                }
+            }
+            (descriptiveStatusMessage ?: descriptiveProgress?.let { (done, total) -> "$done/$total…" })?.let {
+                Text(text = it, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+            }
+        }
 
         BottomActionBar(
             onBack = onBack,
@@ -509,13 +736,67 @@ private fun AdminScreen(
                             AdminServerHolder.start(context, localDatabase)
                             running = true
                             error = null
+                            showServer = true
                         } catch (e: Exception) {
                             error = e.message ?: "couldn't start server"
+                            showServer = true
                         }
                     }
                 }
             )
         )
+    }
+}
+
+/** Horizontally + vertically scrollable grid for a SELECT result; header stays aligned with rows. */
+@Composable
+private fun SqlResultView(rows: SqlOutcome.Rows, modifier: Modifier = Modifier) {
+    if (rows.columns.isEmpty()) {
+        Text("No columns.", color = Color.Gray, modifier = modifier)
+        return
+    }
+    val hScroll = rememberScrollState()
+    val cell = Modifier.width(160.dp).padding(horizontal = 6.dp, vertical = 4.dp)
+    Column(modifier) {
+        Row(modifier = Modifier.horizontalScroll(hScroll)) {
+            rows.columns.forEach { name ->
+                Text(
+                    text = name,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    modifier = cell
+                )
+            }
+        }
+        HorizontalDivider()
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            items(rows.rows) { row ->
+                Row(modifier = Modifier.horizontalScroll(hScroll)) {
+                    row.forEach { value ->
+                        Text(
+                            text = value ?: "NULL",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            color = if (value == null) Color.Gray else Color.Unspecified,
+                            maxLines = 8,
+                            modifier = cell
+                        )
+                    }
+                }
+                HorizontalDivider()
+            }
+            item {
+                Text(
+                    text = "${rows.rows.size} row(s)" +
+                        if (rows.truncated) " — truncated at ${SqlConsole.MAX_ROWS}" else "",
+                    fontSize = 12.sp,
+                    color = Color.Gray,
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
+            }
+        }
     }
 }
 
@@ -558,6 +839,9 @@ private fun KasemScreen(
     var queueIndex by remember { mutableStateOf(0) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
+    // True only once the current player has finished preparing -- guards pause/resume against
+    // calling start()/pause() on a player that's still in prepareAsync().
+    var playerReady by remember { mutableStateOf(false) }
     var isLoadingTrack by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     // Gates whether the effect below is allowed to actually load/play queue[queueIndex].
@@ -581,18 +865,59 @@ private fun KasemScreen(
         mediaPlayer?.release()
         mediaPlayer = null
         isPlaying = false
+        playerReady = false
     }
 
-    // Prev/Next: change which song is selected and stop whatever's currently playing, but
-    // don't start the newly-selected one -- browsing the queue shouldn't play every song you
-    // pass over. Only Play (or a track finishing on its own) arms playback.
+    // Prev/Next: move the selection. If a track was already playing (or loading to play) when
+    // you pressed it, immediately start the newly-selected one; if nothing was playing, just
+    // move the highlight and leave playback stopped.
     fun selectTrack(step: Int) {
         if (queue.isEmpty()) return
+        val wasActive = isPlaying || isLoadingTrack
         releasePlayer()
         queueIndex = ((queueIndex + step) % queue.size + queue.size) % queue.size
-        armed = false
         isLoadingTrack = false
         statusMessage = null
+        if (wasActive) {
+            armed = true
+            consecutiveFailures = 0
+            playToken++
+        } else {
+            armed = false
+        }
+    }
+
+    // Jump straight to a specific queue entry. A long-press on a title plays it immediately;
+    // a plain tap just moves the selection (and keeps playing there if a track was already
+    // playing, same rule as Prev/Next).
+    fun jumpToTrack(index: Int, play: Boolean) {
+        if (index !in queue.indices) return
+        val wasActive = isPlaying || isLoadingTrack
+        releasePlayer()
+        queueIndex = index
+        isLoadingTrack = false
+        statusMessage = null
+        if (play || wasActive) {
+            armed = true
+            consecutiveFailures = 0
+            playToken++
+        } else {
+            armed = false
+        }
+    }
+
+    // Pause or resume the current track in place, so resume continues from the same spot
+    // rather than restarting. No-op until a track has actually started (nothing to pause).
+    fun togglePause() {
+        val player = mediaPlayer ?: return
+        if (!playerReady) return
+        if (player.isPlaying) {
+            player.pause()
+            isPlaying = false
+        } else {
+            player.start()
+            isPlaying = true
+        }
     }
 
     // Used when playback should continue on its own: a track finishing, or skipping past one
@@ -647,6 +972,7 @@ private fun KasemScreen(
             if (mediaPlayer === player) {
                 player.start()
                 isPlaying = true
+                playerReady = true
             }
         }
         player.setOnCompletionListener {
@@ -801,6 +1127,13 @@ private fun KasemScreen(
         ) {
             IconActionButton(IconAction("⏮", "Previous track") { selectTrack(-1) })
             IconActionButton(IconAction("▶", "Play") { playCurrent() })
+            IconActionButton(
+                IconAction(
+                    glyph = if (isPlaying) "⏸" else "⏯",
+                    description = if (isPlaying) "Pause" else "Resume",
+                    enabled = playerReady
+                ) { togglePause() }
+            )
             IconActionButton(IconAction("■", "Stop") { stopPlayback() })
             IconActionButton(IconAction("⏭", "Next track") { selectTrack(1) })
         }
@@ -818,7 +1151,13 @@ private fun KasemScreen(
                     fontSize = 16.sp,
                     fontWeight = if (index == queueIndex) FontWeight.Bold else FontWeight.Normal,
                     color = if (index == queueIndex) Color(0xFF64B5F6) else Color.Unspecified,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .combinedClickable(
+                            onClick = { jumpToTrack(index, play = false) },
+                            onLongClick = { jumpToTrack(index, play = true) }
+                        )
+                        .padding(vertical = 4.dp)
                 )
             }
         }
@@ -847,6 +1186,7 @@ private fun PlaylistManagerScreen(
     var hasLoaded by remember { mutableStateOf(false) }
     var isCreatingNew by remember { mutableStateOf(false) }
     var editingPlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var showExplore by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<Playlist?>(null) }
     var isRebuildingIndex by remember { mutableStateOf(false) }
     var rebuildProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -872,7 +1212,11 @@ private fun PlaylistManagerScreen(
                 songs.forEachIndexed { index, song ->
                     rebuildProgress = (index + 1) to songs.size
                     val embedding = withContext(Dispatchers.Default) {
-                        miniLmEmbedder().embedSong(song.title, song.artist, song.songKey, song.capo, song.content)
+                        miniLmEmbedder().embedSong(
+                            song.title, song.artist, song.songKey, song.capo, song.content,
+                            song.genre, song.album, song.year, song.composer,
+                            song.albumArtist, song.durationMs
+                        )
                     }
                     einsteinRepository.upsertEmbedding(song.id, embedding)
                 }
@@ -884,6 +1228,18 @@ private fun PlaylistManagerScreen(
                 rebuildProgress = null
             }
         }
+    }
+
+    if (showExplore) {
+        EinsteinExploreScreen(
+            songRepository = songRepository,
+            einsteinRepository = einsteinRepository,
+            playlistRepository = playlistRepository,
+            miniLmEmbedder = miniLmEmbedder,
+            onBack = { showExplore = false },
+            modifier = modifier
+        )
+        return
     }
 
     if (isCreatingNew || editingPlaylist != null) {
@@ -962,6 +1318,7 @@ private fun PlaylistManagerScreen(
             modifier = Modifier.padding(top = 8.dp),
             actions = listOf(
                 IconAction(glyph = "＋", description = "New playlist") { isCreatingNew = true },
+                IconAction(glyph = "🔎", description = "Explore songs") { showExplore = true },
                 IconAction(
                     glyph = "⟳",
                     description = "Rebuild search index",
@@ -1187,6 +1544,421 @@ private fun PlaylistBuilderScreen(
     }
 }
 
+private const val EXPLORE_RESULT_LIMIT = 100
+
+/**
+ * Einstein's metadata-aware search bench. A free-form prompt (optional) is embedded on-device
+ * and used to rank songs by meaning; the collapsible filter panel constrains which songs are
+ * eligible (genre / key / year / length / rank), the same constraints whether or not there's
+ * a prompt. Beyond text search it can also answer questions *about a group* of songs, purely
+ * with vector math (no Claude): pick some songs, then "More like selected" (their combined
+ * vibe), "Rank by fit" (which of them least belong), and a coherence % for how tight the set
+ * is. Whatever's selected can be saved straight to a playlist.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EinsteinExploreScreen(
+    songRepository: SongRepository,
+    einsteinRepository: EinsteinRepository,
+    playlistRepository: PlaylistRepository,
+    miniLmEmbedder: () -> MiniLmEmbedder,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var prompt by remember { mutableStateOf("") }
+    var showFilters by remember { mutableStateOf(false) }
+    var allGenres by remember { mutableStateOf<List<String>>(emptyList()) }
+    var allKeys by remember { mutableStateOf<List<String>>(emptyList()) }
+    var selectedGenres by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var yearMinText by remember { mutableStateOf("") }
+    var yearMaxText by remember { mutableStateOf("") }
+    var minutesMinText by remember { mutableStateOf("") }
+    var minutesMaxText by remember { mutableStateOf("") }
+    var rankMinText by remember { mutableStateOf("") }
+
+    var results by remember { mutableStateOf<List<SongMatch>>(emptyList()) }
+    var selected by remember { mutableStateOf<Map<Int, Song>>(emptyMap()) }
+    var showingFitRanking by remember { mutableStateOf(false) }
+    var coherence by remember { mutableStateOf<Float?>(null) }
+    var playlistName by remember { mutableStateOf("") }
+    var isSearching by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        allGenres = songRepository.getDistinctGenres()
+        allKeys = songRepository.getDistinctKeys()
+    }
+
+    fun buildFilter() = SongFilter(
+        genres = selectedGenres,
+        keys = selectedKeys,
+        yearMin = yearMinText.toIntOrNull(),
+        yearMax = yearMaxText.toIntOrNull(),
+        durationMinMs = minutesMinText.toDoubleOrNull()?.let { (it * 60_000).toLong() },
+        durationMaxMs = minutesMaxText.toDoubleOrNull()?.let { (it * 60_000).toLong() },
+        rankMin = rankMinText.toIntOrNull()
+    )
+
+    fun toggle(song: Song) {
+        selected = if (selected.containsKey(song.id)) selected - song.id else selected + (song.id to song)
+    }
+
+    fun runSearch() {
+        isSearching = true
+        statusMessage = null
+        showingFitRanking = false
+        coherence = null
+        scope.launch {
+            try {
+                val filter = buildFilter()
+                val query = prompt.trim()
+                results = if (query.isEmpty()) {
+                    einsteinRepository.searchFiltered(null, filter, EXPLORE_RESULT_LIMIT)
+                } else {
+                    val embedding = withContext(Dispatchers.Default) { miniLmEmbedder().embed(query) }
+                    einsteinRepository.searchFiltered(embedding, filter, EXPLORE_RESULT_LIMIT)
+                }
+                if (results.isEmpty()) statusMessage = "No songs match those filters."
+            } catch (e: Exception) {
+                statusMessage = "Search failed: ${e.message}"
+            } finally {
+                isSearching = false
+            }
+        }
+    }
+
+    fun moreLikeThese(seedIds: Collection<Int>) {
+        if (seedIds.isEmpty()) return
+        isSearching = true
+        statusMessage = null
+        showingFitRanking = false
+        coherence = null
+        scope.launch {
+            try {
+                results = einsteinRepository.moreLikeThese(seedIds, buildFilter(), EXPLORE_RESULT_LIMIT)
+                if (results.isEmpty()) {
+                    statusMessage = "Nothing similar found — are these songs embedded? Try Rebuild search index."
+                }
+            } catch (e: Exception) {
+                statusMessage = "Search failed: ${e.message}"
+            } finally {
+                isSearching = false
+            }
+        }
+    }
+
+    fun rankByFit() {
+        val ids = selected.keys.toList()
+        if (ids.size < 2) return
+        isSearching = true
+        statusMessage = null
+        scope.launch {
+            try {
+                results = einsteinRepository.rankByFit(ids)
+                coherence = einsteinRepository.coherence(ids)
+                showingFitRanking = true
+                if (results.isEmpty()) statusMessage = "None of the selected songs are embedded yet."
+            } catch (e: Exception) {
+                statusMessage = "Couldn't rank: ${e.message}"
+            } finally {
+                isSearching = false
+            }
+        }
+    }
+
+    fun save() {
+        val trimmed = playlistName.trim()
+        if (trimmed.isBlank() || selected.isEmpty() || isSaving) return
+        isSaving = true
+        statusMessage = null
+        scope.launch {
+            try {
+                playlistRepository.createPlaylist(trimmed, selected.keys.toList())
+                statusMessage = "Saved playlist \"$trimmed\" (${selected.size} songs)."
+                playlistName = ""
+            } catch (e: Exception) {
+                statusMessage = "Save failed: ${e.message}"
+            } finally {
+                isSaving = false
+            }
+        }
+    }
+
+    fun clearFilters() {
+        selectedGenres = emptySet()
+        selectedKeys = emptySet()
+        yearMinText = ""
+        yearMaxText = ""
+        minutesMinText = ""
+        minutesMaxText = ""
+        rankMinText = ""
+    }
+
+    val filterCount = selectedGenres.size + selectedKeys.size +
+        listOf(yearMinText, yearMaxText, minutesMinText, minutesMaxText, rankMinText).count { it.isNotBlank() }
+    val visibleResults = if (showingFitRanking) results else results.filter { !selected.containsKey(it.song.id) }
+
+    Column(modifier = modifier.fillMaxHeight()) {
+        Text(
+            text = "Einstein — Explore",
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        OutlinedTextField(
+            value = prompt,
+            onValueChange = { prompt = it },
+            label = { Text("Describe the songs — theme, mood, lyric… (optional)") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { if (!isSearching) runSearch() }),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
+        )
+        Text(
+            text = (if (showFilters) "▾ Filters" else "▸ Filters") + if (filterCount > 0) "  ($filterCount)" else "",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFF64B5F6),
+            modifier = Modifier
+                .clickable { showFilters = !showFilters }
+                .padding(vertical = 6.dp)
+        )
+
+        if (showFilters) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 280.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 8.dp)
+            ) {
+                if (allGenres.isNotEmpty()) {
+                    Text("Genre", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        allGenres.forEach { genre ->
+                            FilterChip(
+                                selected = genre in selectedGenres,
+                                onClick = {
+                                    selectedGenres =
+                                        if (genre in selectedGenres) selectedGenres - genre else selectedGenres + genre
+                                },
+                                label = { Text(genre, fontSize = 13.sp) }
+                            )
+                        }
+                    }
+                }
+                if (allKeys.isNotEmpty()) {
+                    Text("Key", fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        allKeys.forEach { key ->
+                            FilterChip(
+                                selected = key in selectedKeys,
+                                onClick = {
+                                    selectedKeys =
+                                        if (key in selectedKeys) selectedKeys - key else selectedKeys + key
+                                },
+                                label = { Text(key, fontSize = 13.sp) }
+                            )
+                        }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    OutlinedTextField(
+                        value = yearMinText,
+                        onValueChange = { yearMinText = it.filter(Char::isDigit) },
+                        label = { Text("Year from") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    OutlinedTextField(
+                        value = yearMaxText,
+                        onValueChange = { yearMaxText = it.filter(Char::isDigit) },
+                        label = { Text("Year to") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    OutlinedTextField(
+                        value = minutesMinText,
+                        onValueChange = { minutesMinText = it.filter { c -> c.isDigit() || c == '.' } },
+                        label = { Text("Min length (min)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    OutlinedTextField(
+                        value = minutesMaxText,
+                        onValueChange = { minutesMaxText = it.filter { c -> c.isDigit() || c == '.' } },
+                        label = { Text("Max length (min)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = rankMinText,
+                    onValueChange = { rankMinText = it.filter(Char::isDigit) },
+                    label = { Text("Min rank (1–10)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                )
+                if (filterCount > 0) {
+                    Text(
+                        text = "Clear filters",
+                        fontSize = 13.sp,
+                        color = Color(0xFF64B5F6),
+                        modifier = Modifier.clickable { clearFilters() }.padding(top = 8.dp)
+                    )
+                }
+            }
+        }
+
+        statusMessage?.let {
+            Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(vertical = 4.dp))
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+        ) {
+            Text(
+                text = "Selected (${selected.size})",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            coherence?.let {
+                Text(text = "Coherence ${(it * 100).toInt()}%", fontSize = 13.sp, modifier = Modifier.padding(end = 12.dp))
+            }
+            if (visibleResults.any { !selected.containsKey(it.song.id) }) {
+                Text(
+                    text = "Select all",
+                    fontSize = 13.sp,
+                    color = Color(0xFF64B5F6),
+                    modifier = Modifier.clickable {
+                        selected = selected + visibleResults.associate { it.song.id to it.song }
+                    }
+                )
+            }
+        }
+
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            if (!showingFitRanking && selected.isNotEmpty()) {
+                items(selected.values.sortedBy { it.title.lowercase() }, key = { "sel-${it.id}" }) { song ->
+                    ExploreSongRow(
+                        song = song,
+                        checked = true,
+                        trailing = null,
+                        onToggle = { toggle(song) },
+                        onMoreLikeThis = { moreLikeThese(listOf(song.id)) }
+                    )
+                }
+                item { HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp)) }
+            }
+            items(visibleResults, key = { "res-${it.song.id}" }) { match ->
+                ExploreSongRow(
+                    song = match.song,
+                    checked = selected.containsKey(match.song.id),
+                    trailing = if (showingFitRanking) "fit ${((1f - match.distance) * 100).toInt()}%" else null,
+                    onToggle = { toggle(match.song) },
+                    onMoreLikeThis = { moreLikeThese(listOf(match.song.id)) }
+                )
+            }
+            if (visibleResults.isEmpty() && selected.isEmpty() && !isSearching) {
+                item { Text("----------------", fontSize = 21.sp) }
+            }
+        }
+
+        OutlinedTextField(
+            value = playlistName,
+            onValueChange = { playlistName = it },
+            label = { Text("Playlist name (to save the selected songs)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+        )
+
+        BottomActionBar(
+            onBack = onBack,
+            modifier = Modifier.padding(top = 4.dp),
+            actions = listOf(
+                IconAction(
+                    glyph = "🔍",
+                    description = "Search",
+                    enabled = !isSearching,
+                    isLoading = isSearching
+                ) { runSearch() },
+                IconAction(
+                    glyph = "✨",
+                    description = "More like selected songs",
+                    enabled = selected.isNotEmpty() && !isSearching
+                ) { moreLikeThese(selected.keys.toList()) },
+                IconAction(
+                    glyph = "🎯",
+                    description = "Rank selected songs by fit",
+                    enabled = selected.size >= 2 && !isSearching
+                ) { rankByFit() },
+                IconAction(
+                    glyph = "💾",
+                    description = "Save selected as playlist",
+                    enabled = selected.isNotEmpty() && playlistName.isNotBlank() && !isSaving,
+                    isLoading = isSaving
+                ) { save() }
+            )
+        )
+    }
+}
+
+@Composable
+private fun ExploreSongRow(
+    song: Song,
+    checked: Boolean,
+    trailing: String?,
+    onToggle: () -> Unit,
+    onMoreLikeThis: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggle() }
+            .padding(vertical = 4.dp, horizontal = 4.dp)
+    ) {
+        Checkbox(checked = checked, onCheckedChange = { onToggle() })
+        Column(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
+            Text(text = song.title, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = listOfNotNull(
+                    song.artist.takeIf { it.isNotBlank() },
+                    song.genre?.takeIf { it.isNotBlank() },
+                    song.year?.takeIf { it > 0 }?.toString()
+                ).joinToString("  •  "),
+                fontSize = 13.sp
+            )
+        }
+        trailing?.let {
+            Text(text = it, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(end = 8.dp))
+        }
+        Surface(
+            onClick = onMoreLikeThis,
+            shape = RoundedCornerShape(8.dp),
+            tonalElevation = 2.dp,
+            modifier = Modifier
+                .size(width = 44.dp, height = 40.dp)
+                .semantics { contentDescription = "More songs like ${song.title}" }
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(text = "≈", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
 @Composable
 private fun PlaylistPickRow(song: Song, checked: Boolean, onToggle: () -> Unit) {
     Row(
@@ -1320,21 +2092,21 @@ private fun RockyokieScreen(
     var capo by remember(youTubeResult) { mutableStateOf("") }
     var content by remember(youTubeResult) { mutableStateOf("") }
     var isSaving by remember { mutableStateOf(false) }
-    var isAskingGemini by remember { mutableStateOf(false) }
+    var isAskingClaude by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
-    fun fetchLyricsFromGemini() {
+    fun fetchLyricsFromClaude() {
         if (title.isBlank()) {
             statusMessage = "Enter a title first."
             return
         }
-        isAskingGemini = true
+        isAskingClaude = true
         statusMessage = null
         scope.launch {
-            fetchLyricsAndChordsFromGemini(title, artist)
+            fetchLyricsAndChordsFromClaude(title, artist)
                 .onSuccess { content = it }
-                .onFailure { statusMessage = "Gemini request failed: ${it.message}" }
-            isAskingGemini = false
+                .onFailure { statusMessage = "Claude request failed: ${it.message}" }
+            isAskingClaude = false
         }
     }
 
@@ -1388,10 +2160,10 @@ private fun RockyokieScreen(
             add(
                 IconAction(
                     glyph = "✨",
-                    description = "Ask Gemini for lyrics & chords",
-                    enabled = !isAskingGemini,
-                    isLoading = isAskingGemini
-                ) { fetchLyricsFromGemini() }
+                    description = "Ask Claude for lyrics & chords",
+                    enabled = !isAskingClaude,
+                    isLoading = isAskingClaude
+                ) { fetchLyricsFromClaude() }
             )
             add(
                 IconAction(
@@ -1420,7 +2192,9 @@ private fun RockyokieScreen(
                                         content = content
                                     )
                                     val embedding = withContext(Dispatchers.Default) {
-                                        miniLmEmbedder().embedSong(title, artist, songKey = null, capo = capo, content = content)
+                                        miniLmEmbedder().embedSong(
+                                            title, artist, songKey = null, capo = capo, content = content
+                                        )
                                     }
                                     einsteinRepository.upsertEmbedding(songId, embedding)
                                     statusMessage = "Saved."
@@ -1501,23 +2275,23 @@ private fun DylanScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showChordProgressions by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
-    var isAskingGemini by remember { mutableStateOf(false) }
+    var isAskingClaude by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var isDeleting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    fun fetchLyricsFromGemini() {
+    fun fetchLyricsFromClaude() {
         if (title.isBlank()) {
             statusMessage = "Enter a title first."
             return
         }
-        isAskingGemini = true
+        isAskingClaude = true
         statusMessage = null
         scope.launch {
-            fetchLyricsAndChordsFromGemini(title, artist)
+            fetchLyricsAndChordsFromClaude(title, artist)
                 .onSuccess { content = it }
-                .onFailure { statusMessage = "Gemini request failed: ${it.message}" }
-            isAskingGemini = false
+                .onFailure { statusMessage = "Claude request failed: ${it.message}" }
+            isAskingClaude = false
         }
     }
 
@@ -1624,10 +2398,10 @@ private fun DylanScreen(
             add(
                 IconAction(
                     glyph = "✨",
-                    description = "Ask Gemini for lyrics & chords",
-                    enabled = !isAskingGemini,
-                    isLoading = isAskingGemini
-                ) { fetchLyricsFromGemini() }
+                    description = "Ask Claude for lyrics & chords",
+                    enabled = !isAskingClaude,
+                    isLoading = isAskingClaude
+                ) { fetchLyricsFromClaude() }
             )
             add(
                 IconAction(
@@ -1660,7 +2434,13 @@ private fun DylanScreen(
                                     artist = artist,
                                     songKey = songToEdit?.songKey,
                                     capo = capo,
-                                    content = content
+                                    content = content,
+                                    genre = songToEdit?.genre,
+                                    album = songToEdit?.album,
+                                    year = songToEdit?.year,
+                                    composer = songToEdit?.composer,
+                                    albumArtist = songToEdit?.albumArtist,
+                                    durationMs = songToEdit?.durationMs
                                 )
                             }
                             einsteinRepository.upsertEmbedding(songId, embedding)
@@ -1711,7 +2491,7 @@ private fun DylanScreen(
     }
 }
 
-private suspend fun fetchLyricsAndChordsFromGemini(title: String, artist: String): Result<String> {
+private suspend fun fetchLyricsAndChordsFromClaude(title: String, artist: String): Result<String> {
     val prompt = buildString {
         append("Give me the full lyrics and guitar chords for the song \"")
         append(title)
@@ -1721,7 +2501,7 @@ private suspend fun fetchLyricsAndChordsFromGemini(title: String, artist: String
         append("played on, e.g. \"[G]Well it's a [D]long way from...\". Reply with only the ")
         append("lyrics and chords -- no commentary, headers, or explanation.")
     }
-    return GeminiClient.generateContent(prompt).map { it.trim() }
+    return ClaudeClient.generateContent(prompt).map { it.trim() }
 }
 
 private data class IconAction(
