@@ -527,16 +527,23 @@ private fun AdminScreen(
         }
     }
 
-    // Local-only pass, like runTechnicalEnrichment -- no network, so the whole library is
-    // reprocessed every tap. Slower than that one though: this actually decodes audio (see
-    // TempoDetector) rather than just reading container headers, so it's a separate button
-    // instead of being folded into "Fill technical properties".
+    // Local-only pass, like runTechnicalEnrichment -- no network. Unlike that one, this
+    // actually decodes audio (see TempoDetector) rather than just reading container headers,
+    // which is genuinely slow, so it only processes songs with no tempo_bpm yet (see
+    // getSongsNeedingTempo) rather than the whole library every tap -- re-running after adding
+    // new songs only costs time for those new songs, not a full re-decode of everything.
+    // A song whose audio is missing or fails to analyze is left at tempo_bpm = NULL, so it's
+    // naturally retried next time rather than needing a separate "attempted" sentinel.
     fun runTempoEnrichment() {
         isEnrichingTempo = true
         tempoStatusMessage = null
         scope.launch {
             try {
-                val songs = songRepository.getAllSongs("title COLLATE NOCASE")
+                val songs = songRepository.getSongsNeedingTempo()
+                if (songs.isEmpty()) {
+                    tempoStatusMessage = "All songs already have a tempo estimate."
+                    return@launch
+                }
                 var updated = 0
                 var missingAudio = 0
                 var undetected = 0
@@ -724,12 +731,15 @@ private fun AdminScreen(
         if (showEnrichment) {
             Text(
                 text = "Technical properties (bitrate, sample rate, channels, duration, file " +
-                    "size) are read straight off each song's local mp3 -- fast, no network. " +
-                    "Tempo (BPM) is estimated by decoding and analyzing the audio itself, so " +
-                    "it's slower -- powers Kasem/Einstein's Fast Tempo and Slow Tempo dynamic " +
-                    "playlists. Descriptive tags (album, genre, year, composer, etc.) come " +
-                    "from Claude, $DESCRIPTIVE_TAGS_BATCH_SIZE songs at a time to stay within " +
-                    "rate limits -- tap again to keep going through the rest of the library.",
+                    "size) are read straight off each song's local mp3 -- fast, no network, " +
+                    "so the whole library is reprocessed every tap. Tempo (BPM) is estimated " +
+                    "by decoding and analyzing the audio itself, so it's slower -- powers " +
+                    "Kasem/Einstein's Fast Tempo and Slow Tempo dynamic playlists -- and only " +
+                    "processes songs without a tempo yet, so tap it again after adding new " +
+                    "songs rather than to redo the whole library. Descriptive tags (album, " +
+                    "genre, year, composer, etc.) come from Claude, $DESCRIPTIVE_TAGS_BATCH_SIZE " +
+                    "songs at a time to stay within rate limits -- tap again to keep going " +
+                    "through the rest of the library.",
                 fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 8.dp)
             )

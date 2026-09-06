@@ -85,6 +85,24 @@ class SongRepository(private val localDatabase: LocalDatabase) {
         songs
     }
 
+    /**
+     * Songs with no tempo_bpm yet -- lets AdminScreen's "Detect tempo" pass skip songs it's
+     * already analyzed instead of re-decoding the whole library (which, unlike header-only
+     * reads, is genuinely slow) every time it's re-run to pick up newly added songs.
+     */
+    suspend fun getSongsNeedingTempo(): List<Song> = withContext(Dispatchers.IO) {
+        val songs = mutableListOf<Song>()
+        localDatabase.database.rawQuery(
+            "SELECT $SONG_COLUMNS FROM songs WHERE tempo_bpm IS NULL ORDER BY title COLLATE NOCASE",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                songs.add(cursor.toSong())
+            }
+        }
+        songs
+    }
+
     // Note: this UPDATE (like updateDescriptiveTags/markMetadataFetchAttempted below) fires
     // songs_fts's songs_au trigger even though title/artist/content aren't touched -- harmless,
     // just a redundant FTS re-sync (see batch_processing/setup_fts_search.py).
