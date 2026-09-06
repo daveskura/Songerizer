@@ -100,6 +100,7 @@ import com.songerizer.admin.SqlConsole
 import com.songerizer.admin.SqlOutcome
 import com.songerizer.data.local.LocalDatabase
 import com.songerizer.data.local.TechnicalMetadataExtractor
+import com.songerizer.data.local.TempoDetector
 import com.songerizer.data.local.audioFileFor
 import com.songerizer.data.local.findAudioFile
 import com.songerizer.data.local.findGuitarAudioFile
@@ -113,6 +114,7 @@ import com.songerizer.data.remote.DescriptiveTagResult
 import com.songerizer.data.remote.YouTubeSearchResult
 import com.songerizer.data.remote.downloadYouTubeAudio
 import com.songerizer.data.remote.searchYouTube
+import com.songerizer.data.repository.DynamicPlaylists
 import com.songerizer.data.repository.EinsteinRepository
 import com.songerizer.data.repository.PlaylistRepository
 import com.songerizer.data.repository.SongFilter
@@ -253,6 +255,7 @@ fun SongerizerApp(
             modifier = modifier
         )
         MenuOption.KASEM -> KasemScreen(
+            songRepository = songRepository,
             playlistRepository = playlistRepository,
             onBack = { currentScreen = null },
             modifier = modifier
@@ -469,6 +472,9 @@ private fun AdminScreen(
     var isEnrichingDescriptive by remember { mutableStateOf(false) }
     var descriptiveProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var descriptiveStatusMessage by remember { mutableStateOf<String?>(null) }
+    var isEnrichingTempo by remember { mutableStateOf(false) }
+    var tempoProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var tempoStatusMessage by remember { mutableStateOf<String?>(null) }
 
     fun runSql() {
         if (sql.isBlank() || queryRunning) return
@@ -517,6 +523,45 @@ private fun AdminScreen(
             } finally {
                 isEnrichingTechnical = false
                 technicalProgress = null
+            }
+        }
+    }
+
+    // Local-only pass, like runTechnicalEnrichment -- no network, so the whole library is
+    // reprocessed every tap. Slower than that one though: this actually decodes audio (see
+    // TempoDetector) rather than just reading container headers, so it's a separate button
+    // instead of being folded into "Fill technical properties".
+    fun runTempoEnrichment() {
+        isEnrichingTempo = true
+        tempoStatusMessage = null
+        scope.launch {
+            try {
+                val songs = songRepository.getAllSongs("title COLLATE NOCASE")
+                var updated = 0
+                var missingAudio = 0
+                var undetected = 0
+                songs.forEachIndexed { index, song ->
+                    tempoProgress = (index + 1) to songs.size
+                    val audioFile = findAudioFile(context, song.title)
+                    if (audioFile == null) {
+                        missingAudio++
+                    } else {
+                        val bpm = withContext(Dispatchers.Default) { TempoDetector.detect(audioFile) }
+                        if (bpm == null) {
+                            undetected++
+                        } else {
+                            songRepository.updateTempo(song.id, bpm)
+                            updated++
+                        }
+                    }
+                }
+                tempoStatusMessage = "Updated $updated song(s); $missingAudio had no local audio file; " +
+                    "$undetected couldn't be analyzed."
+            } catch (e: Exception) {
+                tempoStatusMessage = "Failed: ${e.message}"
+            } finally {
+                isEnrichingTempo = false
+                tempoProgress = null
             }
         }
     }
@@ -680,9 +725,11 @@ private fun AdminScreen(
             Text(
                 text = "Technical properties (bitrate, sample rate, channels, duration, file " +
                     "size) are read straight off each song's local mp3 -- fast, no network. " +
-                    "Descriptive tags (album, genre, year, composer, etc.) come from Claude, " +
-                    "$DESCRIPTIVE_TAGS_BATCH_SIZE songs at a time to stay within rate limits -- " +
-                    "tap again to keep going through the rest of the library.",
+                    "Tempo (BPM) is estimated by decoding and analyzing the audio itself, so " +
+                    "it's slower -- powers Kasem/Einstein's Fast Tempo and Slow Tempo dynamic " +
+                    "playlists. Descriptive tags (album, genre, year, composer, etc.) come " +
+                    "from Claude, $DESCRIPTIVE_TAGS_BATCH_SIZE songs at a time to stay within " +
+                    "rate limits -- tap again to keep going through the rest of the library.",
                 fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 8.dp)
             )
@@ -700,6 +747,22 @@ private fun AdminScreen(
                 }
             }
             (technicalStatusMessage ?: technicalProgress?.let { (done, total) -> "$done/$total…" })?.let {
+                Text(text = it, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(bottom = 4.dp)
+            ) {
+                Button(
+                    onClick = { runTempoEnrichment() },
+                    enabled = !isEnrichingTempo
+                ) { Text("Detect tempo (BPM)") }
+                if (isEnrichingTempo) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                }
+            }
+            (tempoStatusMessage ?: tempoProgress?.let { (done, total) -> "$done/$total…" })?.let {
                 Text(text = it, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
             }
             Row(
@@ -826,12 +889,16 @@ private fun formatViewCount(viewCount: Long): String {
  */
 @Composable
 private fun KasemScreen(
+    songRepository: SongRepository,
     playlistRepository: PlaylistRepository,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    // Loaded alongside playlists so both the dynamic-playlist song counts and startDj() (which
+    // needs to resolve a dynamic playlist's membership) can reuse it without re-querying.
+    var allSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var selectedPlaylistIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var shuffle by remember { mutableStateOf(true) }
 
@@ -855,7 +922,11 @@ private fun KasemScreen(
     var consecutiveFailures by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) { playlists = playlistRepository.getAllPlaylists() }
+    LaunchedEffect(Unit) {
+        val songs = songRepository.getAllSongs("title COLLATE NOCASE")
+        allSongs = songs
+        playlists = DynamicPlaylists.getAll(context, songs) + playlistRepository.getAllPlaylists()
+    }
 
     DisposableEffect(Unit) {
         onDispose { mediaPlayer?.release() }
@@ -996,8 +1067,13 @@ private fun KasemScreen(
 
     fun startDj() {
         scope.launch {
-            val songs = selectedPlaylistIds.flatMap { playlistRepository.getSongsForPlaylist(it) }
-                .distinctBy { it.id }
+            val songs = selectedPlaylistIds.flatMap { id ->
+                if (DynamicPlaylists.isDynamic(id)) {
+                    DynamicPlaylists.songsFor(id, context, allSongs)
+                } else {
+                    playlistRepository.getSongsForPlaylist(id)
+                }
+            }.distinctBy { it.id }
             if (songs.isEmpty()) {
                 statusMessage = "Selected playlists have no songs."
                 return@launch
@@ -1054,10 +1130,10 @@ private fun KasemScreen(
                         }
                     }
                 }
-                if (playlists.isEmpty()) {
+                if (playlists.none { !it.isDynamic }) {
                     item {
                         Text(
-                            "No playlists yet — build one in Einstein first.",
+                            "No saved playlists yet — build one in Einstein, or just play a dynamic list above.",
                             fontSize = 16.sp,
                             modifier = Modifier.padding(vertical = 8.dp)
                         )
@@ -1182,10 +1258,14 @@ private fun PlaylistManagerScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    // Kept alongside playlists so expanding a dynamic playlist below doesn't need its own query.
+    var allSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
     var hasLoaded by remember { mutableStateOf(false) }
     var isCreatingNew by remember { mutableStateOf(false) }
     var editingPlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var expandedDynamicId by remember { mutableStateOf<Int?>(null) }
     var showExplore by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<Playlist?>(null) }
     var isRebuildingIndex by remember { mutableStateOf(false) }
@@ -1194,7 +1274,9 @@ private fun PlaylistManagerScreen(
     val scope = rememberCoroutineScope()
 
     suspend fun refresh() {
-        playlists = playlistRepository.getAllPlaylists()
+        val songs = songRepository.getAllSongs("title COLLATE NOCASE")
+        allSongs = songs
+        playlists = DynamicPlaylists.getAll(context, songs) + playlistRepository.getAllPlaylists()
         hasLoaded = true
     }
 
@@ -1273,7 +1355,13 @@ private fun PlaylistManagerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { editingPlaylist = playlist }
+                        .clickable {
+                            if (playlist.isDynamic) {
+                                expandedDynamicId = if (expandedDynamicId == playlist.id) null else playlist.id
+                            } else {
+                                editingPlaylist = playlist
+                            }
+                        }
                         .padding(vertical = 8.dp, horizontal = 4.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -1283,25 +1371,46 @@ private fun PlaylistManagerScreen(
                             fontSize = 14.sp
                         )
                     }
-                    Surface(
-                        onClick = { deleteTarget = playlist },
-                        shape = RoundedCornerShape(8.dp),
-                        tonalElevation = 2.dp,
-                        modifier = Modifier
-                            .size(width = 52.dp, height = 44.dp)
-                            .semantics { contentDescription = "Delete ${playlist.name}" }
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(text = "✕", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    if (playlist.isDynamic) {
+                        // Auto-built from the library (naming convention / detected tempo) --
+                        // there's no fixed membership to edit or delete, only to view.
+                        Text(
+                            text = if (expandedDynamicId == playlist.id) "▾ Dynamic" else "▸ Dynamic",
+                            fontSize = 13.sp,
+                            color = Color(0xFF64B5F6)
+                        )
+                    } else {
+                        Surface(
+                            onClick = { deleteTarget = playlist },
+                            shape = RoundedCornerShape(8.dp),
+                            tonalElevation = 2.dp,
+                            modifier = Modifier
+                                .size(width = 52.dp, height = 44.dp)
+                                .semantics { contentDescription = "Delete ${playlist.name}" }
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(text = "✕", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+                if (playlist.isDynamic && expandedDynamicId == playlist.id) {
+                    val songs = DynamicPlaylists.songsFor(playlist.id, context, allSongs)
+                    Column(modifier = Modifier.padding(start = 12.dp, bottom = 4.dp)) {
+                        if (songs.isEmpty()) {
+                            Text(text = "No songs match yet.", fontSize = 14.sp, color = Color.Gray)
+                        }
+                        songs.forEach { song ->
+                            Text(text = song.title, fontSize = 15.sp, modifier = Modifier.padding(vertical = 2.dp))
                         }
                     }
                 }
                 HorizontalDivider()
             }
-            if (hasLoaded && playlists.isEmpty()) {
+            if (hasLoaded && playlists.none { !it.isDynamic }) {
                 item {
                     Text(
-                        text = "No playlists yet — create one below.",
+                        text = "No saved playlists yet — create one below.",
                         fontSize = 16.sp,
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
@@ -3653,6 +3762,7 @@ private fun RecordingSessionScreen(
                 modifier = Modifier
                     .weight(0.35f)
                     .fillMaxHeight()
+                    .verticalScroll(rememberScrollState())
                     .padding(end = 8.dp)
             ) {
                 Text(

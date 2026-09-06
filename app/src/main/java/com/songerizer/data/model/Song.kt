@@ -20,5 +20,6 @@ data class Song(
     val albumArtist: String? = null,
     val composer: String? = null,
     val discNumber: Int? = null,
-    val metadataFetchedAt: String? = null
+    val metadataFetchedAt: String? = null,
+    val tempoBpm: Double? = null
 )

@@ -88,7 +88,8 @@ class LocalDatabase(context: Context) {
         "album_artist" to "TEXT",
         "composer" to "TEXT",
         "disc_number" to "INTEGER",
-        "metadata_fetched_at" to "TIMESTAMP"
+        "metadata_fetched_at" to "TIMESTAMP",
+        "tempo_bpm" to "REAL"
     )
 
     // songs.db is a pre-built asset with no version-based migration system, and SQLite has no

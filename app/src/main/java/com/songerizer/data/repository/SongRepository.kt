@@ -103,6 +103,14 @@ class SongRepository(private val localDatabase: LocalDatabase) {
         )
     }
 
+    /** Written by TempoDetector's on-device BPM estimate (see AdminScreen's "Detect tempo" pass). */
+    suspend fun updateTempo(songId: Int, tempoBpm: Double?) = withContext(Dispatchers.IO) {
+        localDatabase.database.execSQL(
+            "UPDATE songs SET tempo_bpm = ? WHERE id = ?",
+            arrayOf(tempoBpm, songId)
+        )
+    }
+
     suspend fun updateDescriptiveTags(
         songId: Int,
         album: String?,

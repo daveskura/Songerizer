@@ -18,11 +18,14 @@ private const val USER_AGENT =
 // network setup, most likely) is holding the socket open without sending data or a FIN/RST.
 // callTimeout bounds the whole call regardless of phase, so this can't hang indefinitely
 // again even if the HTTP/1.1 downgrade below doesn't turn out to be the actual root cause.
+// It has to cover the entire download (connect through last byte), not just a stall, so it's
+// sized for a large/long song over a slow connection rather than for detecting a hang quickly --
+// 90s was cutting off legitimate large downloads ("InterruptedIOException: timeout").
 private val client = OkHttpClient.Builder()
     .connectTimeout(30, TimeUnit.SECONDS)
     .readTimeout(60, TimeUnit.SECONDS)
     .writeTimeout(30, TimeUnit.SECONDS)
-    .callTimeout(90, TimeUnit.SECONDS)
+    .callTimeout(10, TimeUnit.MINUTES)
     // Some network intermediaries (proxies, tethering setups) handle HTTP/2 streams poorly --
     // connection succeeds but the response body never arrives. HTTP/1.1 is more universally
     // well-behaved, at the cost of not multiplexing (irrelevant for a single download).

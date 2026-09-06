@@ -7,7 +7,8 @@ import com.songerizer.data.model.Song
 // (SongRepository, PlaylistRepository, EinsteinRepository) stays in sync as columns are added.
 const val SONG_COLUMNS = "id, title, artist, content, song_key, capo, `rank`, " +
     "bitrate_kbps, sample_rate_hz, channels, duration_ms, file_size_bytes, " +
-    "album, track_number, year, genre, album_artist, composer, disc_number, metadata_fetched_at"
+    "album, track_number, year, genre, album_artist, composer, disc_number, metadata_fetched_at, " +
+    "tempo_bpm"
 
 private fun Cursor.stringOrNull(column: String): String? {
     val index = getColumnIndexOrThrow(column)
@@ -22,6 +23,11 @@ private fun Cursor.intOrNull(column: String): Int? {
 private fun Cursor.longOrNull(column: String): Long? {
     val index = getColumnIndexOrThrow(column)
     return if (isNull(index)) null else getLong(index)
+}
+
+private fun Cursor.doubleOrNull(column: String): Double? {
+    val index = getColumnIndexOrThrow(column)
+    return if (isNull(index)) null else getDouble(index)
 }
 
 /** Maps a row selected with [SONG_COLUMNS] into a [Song]. */
@@ -45,5 +51,6 @@ fun Cursor.toSong() = Song(
     albumArtist = stringOrNull("album_artist"),
     composer = stringOrNull("composer"),
     discNumber = intOrNull("disc_number"),
-    metadataFetchedAt = stringOrNull("metadata_fetched_at")
+    metadataFetchedAt = stringOrNull("metadata_fetched_at"),
+    tempoBpm = doubleOrNull("tempo_bpm")
 )
