@@ -188,7 +188,7 @@ private enum class MenuOption(
     KASEM("Kasem", R.drawable.menu_kasem),
     ROCKYOKIE("Rockyokie", R.drawable.menu_rockyokie),
     RECORDING_STUDIO("Recording Studio", R.drawable.menu_recording_studio),
-    EINSTEIN("Einstein", R.drawable.menu_einstein),
+    EINSTEIN("Playlist Maker", R.drawable.menu_einstein),
     FHZ("FHz", R.drawable.menu_fhz),
     ABOUT("About", R.drawable.menu_about),
     ADMIN("Admin")
@@ -381,8 +381,8 @@ private val ABOUT_ENTRIES = listOf(
             "pressure to become a hit."
     ),
     AboutEntry(
-        "Einstein",
-        "Einstein is the “let’s pretend we’re organizing the universe” section. " +
+        "Playlist Maker",
+        "Playlist Maker is the “let’s pretend we’re organizing the universe” section. " +
             "It builds sets of songs that belong together for… any reason. Sometimes it’s " +
             "theme. Sometimes it’s vibes. Sometimes it’s because your brain said, “These " +
             "should meet.”"
@@ -658,7 +658,7 @@ private fun AdminScreen(
                     "over a sample of each song and stores words heard per minute as its own " +
                     "metric -- a coarse, genre-blind signal (handy for flagging rap-heavy or " +
                     "instrumental tracks), not a literal lyric count, and needs Android 13+ " +
-                    "with on-device speech recognition available. It powers Kasem/Einstein's " +
+                    "with on-device speech recognition available. It powers Kasem/Playlist Maker's " +
                     "Wordy (top 1/4 by word density) and Less Wordy (bottom 1/4) dynamic " +
                     "playlists. It's slow enough (several seconds per chunk of each song) that " +
                     "a full library can take hours, so it only processes a batch of songs per " +
@@ -1097,7 +1097,7 @@ private fun KasemScreen(
                     if (playlists.none { !it.isDynamic }) {
                         item {
                             Text(
-                                "No saved playlists yet — build one in Einstein, or just play a dynamic list above.",
+                                "No saved playlists yet — build one in Playlist Maker, or just play a dynamic list above.",
                                 fontSize = 16.sp,
                                 modifier = Modifier.padding(vertical = 8.dp)
                             )
@@ -1535,7 +1535,7 @@ private fun PlaylistManagerScreen(
 
     Column(modifier = modifier.fillMaxHeight()) {
         Text(
-            text = "Einstein — Playlists",
+            text = "Playlist Maker",
             fontSize = 24.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(bottom = 8.dp)
@@ -2004,7 +2004,7 @@ private fun EinsteinExploreScreen(
 
     Column(modifier = modifier.fillMaxHeight()) {
         Text(
-            text = "Einstein — Explore",
+            text = "Playlist Maker — Explore",
             fontSize = 24.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(bottom = 8.dp)

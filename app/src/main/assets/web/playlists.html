@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The Music I Love &mdash; Playlists</title>
+<title>The Music I Love &mdash; Playlist Maker</title>
 <link rel="stylesheet" href="/style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ctext y='19' font-size='19'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E">
 </head>
@@ -11,7 +11,7 @@
 <nav class="top">
   <span class="brand">🎵 The Music I Love</span>
   <a href="/">📖 Songbook</a>
-  <a href="/playlists.html" class="active">📂 Playlists</a>
+  <a href="/playlists.html" class="active">📂 Playlist Maker</a>
   <a href="/kasem.html">🎧 Kasem</a>
   <a href="/rockyokie.html">📼 Rockyokie</a>
   <a href="/recording-studio.html">🎙️ Studio</a>
@@ -23,7 +23,7 @@
   <div class="hero" style="background-image:url('/images/playlists.jpg')"></div>
   <section style="display:flex; gap:16px; flex-wrap:wrap">
     <div style="flex:1; min-width:220px">
-      <h2>Playlists</h2>
+      <h2>Playlist Maker</h2>
       <ul class="song-list" id="playlistList"></ul>
     </div>
     <div style="flex:2; min-width:280px">
@@ -271,7 +271,7 @@ async function loadPlaylists() {
   renderPlaylists();
 }
 
-// ---- Explore (Einstein) ----
+// ---- Explore (Playlist Maker) ----
 let exploreSelected = new Map();
 let exploreResultsData = [];
 let showingFitRanking = false;
