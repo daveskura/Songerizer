@@ -1,0 +1,122 @@
+package com.songerizer.server.routes
+
+import android.content.Context
+import com.songerizer.data.local.findAudioFile
+import com.songerizer.data.local.findGuitarAudioFile
+import com.songerizer.data.repository.EinsteinRepository
+import com.songerizer.data.repository.SongFilter
+import com.songerizer.data.repository.SongRepository
+import com.songerizer.ml.MiniLmEmbedder
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * `/api/songs*` -- browse/search, create/edit (mirrors Dylan's re-embed-on-save behavior), and
+ * resolving a song's audio file for [com.songerizer.server.SongerizerServer] to stream. Every
+ * repository call here is a suspend function, so each handler wraps its body in [runBlocking] --
+ * safe because each HTTP request already runs on its own dedicated worker thread, never the
+ * Android main thread.
+ */
+class SongRoutes(
+    private val songRepository: SongRepository,
+    private val einsteinRepository: EinsteinRepository,
+    private val miniLmEmbedder: () -> MiniLmEmbedder
+) {
+    fun list(query: Map<String, String>): JSONObject = runBlocking {
+        val filter = SongFilter(
+            genres = splitSet(query["genre"]),
+            keys = splitSet(query["key"]),
+            yearMin = query["yearMin"]?.toIntOrNull(),
+            yearMax = query["yearMax"]?.toIntOrNull(),
+            durationMinMs = query["durationMinMs"]?.toLongOrNull(),
+            durationMaxMs = query["durationMaxMs"]?.toLongOrNull(),
+            rankMin = query["rankMin"]?.toIntOrNull(),
+            artistContains = query["artist"]
+        )
+        val sort = if (query["sort"] == "rank") {
+            "CAST(NULLIF(`rank`, '') AS INTEGER) DESC, title COLLATE NOCASE"
+        } else {
+            "title COLLATE NOCASE"
+        }
+        var songs = if (filter.isEmpty) songRepository.getAllSongs(sort) else songRepository.getFilteredSongs(filter, sort)
+
+        // Free-text filter, done in-memory rather than via songs_fts -- the library is small
+        // (hundreds to low thousands of songs, see EinsteinRepository's own reasoning for the
+        // same tradeoff) so this stays fast without a second SQL path to maintain.
+        val q = query["q"]?.trim()?.lowercase()
+        if (!q.isNullOrEmpty()) {
+            songs = songs.filter {
+                it.title.lowercase().contains(q) || it.artist.lowercase().contains(q) || it.content.lowercase().contains(q)
+            }
+        }
+        JSONObject().put("songs", JSONArray(songs.map { it.toJson() }))
+    }
+
+    fun get(id: Int): JSONObject = runBlocking {
+        (songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")).toJson()
+    }
+
+    /**
+     * Create or update a song, then re-embed it immediately -- same behavior as Dylan's save
+     * button (see MainActivity's DylanScreen), so it's findable by Einstein search right away.
+     */
+    fun upsert(body: JSONObject): JSONObject = runBlocking {
+        val title = body.optString("title").trim()
+        require(title.isNotEmpty()) { "title is required" }
+        val originalTitle = body.optString("originalTitle", "").ifBlank { null }
+        val artist = if (body.has("artist") && !body.isNull("artist")) body.optString("artist") else null
+        val capo = body.optString("capo", "")
+        val content = body.optString("content", "")
+        val rank = body.optString("rank", "")
+
+        val songId = songRepository.upsertSong(
+            originalTitle = originalTitle,
+            title = title,
+            artist = artist,
+            capo = capo,
+            content = content,
+            rank = rank
+        )
+        songRepository.getById(songId)?.let { saved ->
+            val embedding = miniLmEmbedder().embedSong(
+                title = saved.title,
+                artist = saved.artist,
+                songKey = saved.songKey,
+                capo = saved.capo,
+                content = saved.content,
+                genre = saved.genre,
+                album = saved.album,
+                year = saved.year,
+                composer = saved.composer,
+                albumArtist = saved.albumArtist,
+                durationMs = saved.durationMs
+            )
+            einsteinRepository.upsertEmbedding(songId, embedding)
+        }
+        JSONObject().put("ok", true).put("id", songId)
+    }
+
+    fun delete(id: Int): JSONObject = runBlocking {
+        val song = songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
+        songRepository.deleteSong(song.title)
+        einsteinRepository.deleteEmbedding(id)
+        JSONObject().put("ok", true)
+    }
+
+    fun markLastViewed(id: Int): JSONObject = runBlocking {
+        val song = songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
+        songRepository.updateLastViewed(song.title)
+        JSONObject().put("ok", true)
+    }
+
+    /** Resolves a song's local audio file for streaming, or null if it has none on this device. */
+    fun resolveAudioFile(context: Context, id: Int, guitar: Boolean): File? = runBlocking {
+        val song = songRepository.getById(id) ?: return@runBlocking null
+        if (guitar) findGuitarAudioFile(context, song.title) else findAudioFile(context, song.title)
+    }
+
+    private fun splitSet(raw: String?): Set<String> =
+        raw?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
+}

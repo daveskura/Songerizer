@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Songerizer &mdash; Playlists</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ctext y='19' font-size='19'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+<nav class="top">
+  <span class="brand">🎵 Songerizer</span>
+  <a href="/">🎵 Songs</a>
+  <a href="/playlists.html" class="active">📂 Playlists</a>
+  <a href="/fhz.html">〰️ FHz</a>
+  <a href="/admin.html">🛠️ Admin</a>
+</nav>
+<div class="wrap">
+  <div class="hero" style="background-image:url('/images/playlists.jpg')"></div>
+  <section style="display:flex; gap:16px; flex-wrap:wrap">
+    <div style="flex:1; min-width:220px">
+      <h2>Playlists</h2>
+      <ul class="song-list" id="playlistList"></ul>
+    </div>
+    <div style="flex:2; min-width:280px">
+      <h2 id="detailTitle">Select a playlist</h2>
+      <div class="row" id="playlistActions" style="margin-bottom:8px"></div>
+      <ul class="song-list" id="playlistSongs"></ul>
+    </div>
+  </section>
+
+  <section>
+    <h2>New playlist</h2>
+    <div class="row" style="margin-bottom:8px">
+      <input type="text" id="newName" placeholder="Playlist name" style="flex:1;min-width:200px">
+      <button id="createBtn">Create from checked songs</button>
+    </div>
+    <div class="msg" id="createMsg"></div>
+    <input type="search" id="songFilter" placeholder="Filter songs…" style="width:100%;margin-bottom:8px">
+    <ul class="song-list" id="allSongs" style="max-height:40vh; overflow:auto"></ul>
+  </section>
+</div>
+
+<div class="player" id="player" style="display:none">
+  <div class="now">
+    <div class="title" id="nowTitle"></div>
+    <div class="artist" id="nowArtist"></div>
+  </div>
+  <audio id="audio" controls></audio>
+  <span id="playerMsg" class="msg err" style="margin:0"></span>
+</div>
+
+<script src="/app.js"></script>
+<script>
+let playlists = [];
+let allSongsCache = [];
+let selectedPlaylist = null;
+let checkedIds = new Set();
+
+function play(song) {
+  const audio = $("audio");
+  $("player").style.display = "flex";
+  $("nowTitle").textContent = song.title;
+  $("nowArtist").textContent = song.artist || "";
+  $("playerMsg").textContent = "";
+  audio.src = "/api/songs/" + song.id + "/audio";
+  audio.play().catch(() => {});
+}
+$("audio").onerror = () => { $("playerMsg").textContent = "No audio file for this song on the device."; };
+
+function renderPlaylists() {
+  $("playlistList").innerHTML = playlists.map((p) => `
+    <li data-id="${p.id}" class="${selectedPlaylist && selectedPlaylist.id === p.id ? "active" : ""}">
+      <span class="title">${escapeHtml(p.name)}${p.isDynamic ? " <span class='sub' style='display:inline'>(auto)</span>" : ""}</span>
+      <span class="meta">${p.songCount} song(s)</span>
+    </li>
+  `).join("");
+  [...$("playlistList").children].forEach((li) => {
+    li.onclick = () => selectPlaylist(parseInt(li.dataset.id, 10));
+  });
+}
+
+async function selectPlaylist(id) {
+  selectedPlaylist = playlists.find((p) => p.id === id);
+  $("detailTitle").textContent = selectedPlaylist.name;
+  renderPlaylists();
+  const result = await fetchJson("/api/playlists/" + id + "/songs");
+  renderPlaylistSongs(result.songs);
+  $("playlistActions").innerHTML = selectedPlaylist.isDynamic ? "" : `
+    <button id="renameBtn" class="secondary">Rename</button>
+    <button id="deleteBtn" class="danger">Delete</button>
+  `;
+  if (!selectedPlaylist.isDynamic) {
+    $("renameBtn").onclick = async () => {
+      const name = prompt("New name", selectedPlaylist.name);
+      if (!name) return;
+      await fetchJson("/api/playlists/" + id, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+      await loadPlaylists();
+      selectPlaylist(id);
+    };
+    $("deleteBtn").onclick = async () => {
+      if (!confirm("Delete \"" + selectedPlaylist.name + "\"?")) return;
+      await fetchJson("/api/playlists/" + id, { method: "DELETE" });
+      selectedPlaylist = null;
+      $("detailTitle").textContent = "Select a playlist";
+      $("playlistSongs").innerHTML = "";
+      $("playlistActions").innerHTML = "";
+      await loadPlaylists();
+    };
+  }
+}
+
+function renderPlaylistSongs(songs) {
+  $("playlistSongs").innerHTML = songs.map((s) => `
+    <li data-id="${s.id}">
+      <span><div class="title">${escapeHtml(s.title)}</div><div class="artist">${escapeHtml(s.artist || "")}</div></span>
+      <span class="meta">▶</span>
+    </li>
+  `).join("") || "<li class='sub' style='cursor:default'>No songs.</li>";
+  [...$("playlistSongs").children].forEach((li) => {
+    const id = parseInt(li.dataset.id, 10);
+    if (!isNaN(id)) li.onclick = () => { const s = songs.find((x) => x.id === id); if (s) play(s); };
+  });
+}
+
+function renderAllSongs(filterText) {
+  const q = (filterText || "").trim().toLowerCase();
+  const filtered = q ? allSongsCache.filter((s) => s.title.toLowerCase().includes(q) || (s.artist || "").toLowerCase().includes(q)) : allSongsCache;
+  $("allSongs").innerHTML = filtered.map((s) => `
+    <li data-id="${s.id}">
+      <label class="row" style="gap:8px;width:100%;cursor:pointer">
+        <input type="checkbox" data-check="${s.id}" ${checkedIds.has(s.id) ? "checked" : ""}>
+        <span class="title">${escapeHtml(s.title)}</span>
+        <span class="artist">${escapeHtml(s.artist || "")}</span>
+      </label>
+    </li>
+  `).join("");
+  [...$("allSongs").querySelectorAll("input[type=checkbox]")].forEach((cb) => {
+    cb.onchange = () => {
+      const id = parseInt(cb.dataset.check, 10);
+      if (cb.checked) checkedIds.add(id); else checkedIds.delete(id);
+    };
+  });
+}
+$("songFilter").addEventListener("input", (e) => renderAllSongs(e.target.value));
+
+$("createBtn").onclick = async () => {
+  const name = $("newName").value.trim();
+  const msg = $("createMsg");
+  if (!name) { msg.className = "msg err"; msg.textContent = "Enter a name."; return; }
+  if (checkedIds.size === 0) { msg.className = "msg err"; msg.textContent = "Check at least one song."; return; }
+  try {
+    await fetchJson("/api/playlists", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, songIds: [...checkedIds] })
+    });
+    msg.className = "msg ok";
+    msg.textContent = "Created \"" + name + "\" with " + checkedIds.size + " song(s).";
+    $("newName").value = "";
+    checkedIds.clear();
+    renderAllSongs($("songFilter").value);
+    await loadPlaylists();
+  } catch (e) {
+    msg.className = "msg err";
+    msg.textContent = "Failed: " + e.message;
+  }
+};
+
+async function loadPlaylists() {
+  const result = await fetchJson("/api/playlists");
+  playlists = result.playlists;
+  renderPlaylists();
+}
+
+(async () => {
+  await loadPlaylists();
+  const songsResult = await fetchJson("/api/songs");
+  allSongsCache = songsResult.songs;
+  renderAllSongs("");
+})().catch((e) => { $("detailTitle").textContent = "Error: " + e.message; });
+</script>
+</body>
+</html>

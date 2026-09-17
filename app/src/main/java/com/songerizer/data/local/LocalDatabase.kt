@@ -39,7 +39,7 @@ class LocalDatabase(context: Context) {
             listOfNotNull(vectorExtension())
         )
         SQLiteDatabase.openDatabase(config, null, DefaultDatabaseErrorHandler())
-            .also { ensurePlaylistSchema(it); ensureSongMetadataColumns(it) }
+            .also { ensurePlaylistSchema(it); ensureSongMetadataColumns(it); ensureSavedFrequenciesSchema(it) }
     }
 
     // Playlists are app-managed data, not part of songs.db's seeded/pushed content, so the
@@ -69,6 +69,22 @@ class LocalDatabase(context: Context) {
         )
     }
 
+    // FHz's saved-tone list: a frequency plus a free-text comment (e.g. "relaxing", "claims to
+    // be healing") so it can be picked back out on a later visit. App-managed like playlists,
+    // so it's created here rather than shipped in the asset.
+    private fun ensureSavedFrequenciesSchema(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS saved_frequencies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                frequency_hz REAL NOT NULL,
+                comment TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """.trimIndent()
+        )
+    }
+
     // Technical audio properties (filled locally from each song's mp3, see
     // TechnicalMetadataExtractor) and descriptive tags (filled via Claude, see
     // DescriptiveTagFetcher) that don't exist in the shipped songs.db asset yet.
@@ -89,7 +105,9 @@ class LocalDatabase(context: Context) {
         "composer" to "TEXT",
         "disc_number" to "INTEGER",
         "metadata_fetched_at" to "TIMESTAMP",
-        "tempo_bpm" to "REAL"
+        "tempo_bpm" to "REAL",
+        "word_count" to "INTEGER",
+        "word_density_wpm" to "REAL"
     )
 
     // songs.db is a pre-built asset with no version-based migration system, and SQLite has no

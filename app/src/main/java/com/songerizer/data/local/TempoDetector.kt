@@ -9,11 +9,12 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Rough on-device BPM estimate, used to bucket songs into Kasem/Einstein's Fast Tempo / Slow
- * Tempo dynamic playlists (see DynamicPlaylists). Decodes up to [MAX_ANALYSIS_SECONDS] of the
- * mp3 with the same MediaExtractor/MediaCodec loop as findPeakAmplitude/boostAudioGain
- * (MainActivity.kt), downmixes to mono, reduces that to a coarse energy-onset envelope, and
- * autocorrelates the envelope to find its dominant beat period.
+ * Rough on-device BPM estimate, stored as its own standalone song metric (tempo_bpm) -- not
+ * currently used by any of Kasem/Einstein's dynamic playlists (see DynamicPlaylists, whose
+ * "Wordy"/"Less Wordy" playlists are driven by word density instead). Decodes up to
+ * [MAX_ANALYSIS_SECONDS] of the mp3 with the same MediaExtractor/MediaCodec loop as
+ * findPeakAmplitude/boostAudioGain (MainActivity.kt), downmixes to mono, reduces that to a
+ * coarse energy-onset envelope, and autocorrelates the envelope to find its dominant beat period.
  *
  * This is deliberately simple -- no octave-error correction, no spectral onset detection, no
  * genre-specific tuning -- good enough to sort "fast" from "slow", not a claim of precise BPM.
@@ -30,6 +31,15 @@ object TempoDetector {
     private const val MIN_BPM = 60.0
     private const val MAX_BPM = 200.0
 
+    // Raw energy-onset autocorrelation is systematically biased toward short lags: a real
+    // quarter-note beat's subdivisions (eighth notes, hi-hat hits, etc.) repeat twice as often,
+    // so their lag accumulates a comparable or larger correlation sum just from having more
+    // terms -- the plain argmax over lags tends to lock onto double (or triple) the actual
+    // tempo. A shorter lag has to beat the best longer-lag (slower) candidate found so far by
+    // this margin to be preferred, which biases the search toward the true beat period instead
+    // of its subdivisions.
+    private const val OCTAVE_PREFERENCE_MARGIN = 1.15
+
     /** Returns null if the file can't be decoded, or no beat period is found in [MIN_BPM, MAX_BPM]. */
     fun detect(file: File): Double? {
         val (samples, sampleRateHz) = decodeMono(file) ?: return null
@@ -43,12 +53,14 @@ object TempoDetector {
         val maxLag = (60.0 / MIN_BPM * frameRateHz).roundToInt().coerceAtMost(envelope.size - 1)
         if (minLag >= maxLag) return null
 
+        // Walk from the slowest lag (longest period) to the fastest so ties -- and near-ties --
+        // resolve toward the slower reading; see OCTAVE_PREFERENCE_MARGIN.
         var bestLag = -1
         var bestScore = Double.NEGATIVE_INFINITY
-        for (lag in minLag..maxLag) {
+        for (lag in maxLag downTo minLag) {
             var score = 0.0
             for (i in lag until envelope.size) score += envelope[i] * envelope[i - lag]
-            if (score > bestScore) {
+            if (score > bestScore * OCTAVE_PREFERENCE_MARGIN) {
                 bestScore = score
                 bestLag = lag
             }

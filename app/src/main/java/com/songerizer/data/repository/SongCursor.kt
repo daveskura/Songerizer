@@ -8,7 +8,7 @@ import com.songerizer.data.model.Song
 const val SONG_COLUMNS = "id, title, artist, content, song_key, capo, `rank`, " +
     "bitrate_kbps, sample_rate_hz, channels, duration_ms, file_size_bytes, " +
     "album, track_number, year, genre, album_artist, composer, disc_number, metadata_fetched_at, " +
-    "tempo_bpm"
+    "tempo_bpm, word_count, word_density_wpm"
 
 private fun Cursor.stringOrNull(column: String): String? {
     val index = getColumnIndexOrThrow(column)
@@ -52,5 +52,7 @@ fun Cursor.toSong() = Song(
     composer = stringOrNull("composer"),
     discNumber = intOrNull("disc_number"),
     metadataFetchedAt = stringOrNull("metadata_fetched_at"),
-    tempoBpm = doubleOrNull("tempo_bpm")
+    tempoBpm = doubleOrNull("tempo_bpm"),
+    wordCount = intOrNull("word_count"),
+    wordDensityWpm = doubleOrNull("word_density_wpm")
 )

@@ -36,6 +36,10 @@ class BackupManager(
     private val recordingsDir get() = File(filesDir, "recordings")
     private val backupsDir get() = File(filesDir, "backups")
 
+    // Where a folder-style restore drops uploaded files before they're swapped into place:
+    // restore.staging/songs.db, restore.staging/audio/*, restore.staging/recordings/*.
+    private val restoreStagingDir get() = File(filesDir, "restore.staging")
+
     // Temp zips can be hundreds of MB (all the mp3s) -- keep them on the same, roomier
     // external volume as the audio rather than the small internal cache.
     private val workDir: File
@@ -60,6 +64,46 @@ class BackupManager(
             .put("recordingBytes", recordingBytes)
             .put("totalBytes", db + audioBytes + recordingBytes)
     }
+
+    /**
+     * Every file a backup includes, as an ordered map of backup-relative path -> on-disk
+     * file: `songs.db`, then `audio/<name>`, then `recordings/<name>`. Used by the
+     * folder-style backup (see /api/backup-manifest and /backup/file): the client pulls
+     * these one at a time into a timestamped folder rather than downloading a single zip
+     * the device has to build (and store a second copy of) first.
+     */
+    fun backupFiles(): LinkedHashMap<String, File> {
+        val map = LinkedHashMap<String, File>()
+        map["songs.db"] = dbFile()
+        audioDir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }?.forEach {
+            map["audio/${it.name}"] = it
+        }
+        recordingsDir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }?.forEach {
+            map["recordings/${it.name}"] = it
+        }
+        return map
+    }
+
+    /** The manifest a folder backup starts from: a stamp plus every file and its size. */
+    fun backupManifest(): JSONObject {
+        localDatabase.checkpoint() // flush the WAL so the songs.db the client pulls is current
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val files = JSONArray()
+        backupFiles().forEach { (path, file) ->
+            files.put(JSONObject().put("path", path).put("bytes", file.length()))
+        }
+        return JSONObject()
+            .put("app", "songerizer")
+            .put("createdAt", stamp)
+            .put("files", files)
+    }
+
+    /**
+     * Resolves one backup-relative path (as listed by [backupManifest]) to its file, or
+     * null if that path isn't part of a backup. Only exact keys from [backupFiles] match,
+     * so `../`-style paths can't escape.
+     */
+    fun backupFile(path: String): File? = backupFiles()[path]
 
     /** Writes a fresh backup zip to the cache dir and returns it. Caller deletes when done. */
     fun buildBackupZip(): File {
@@ -170,6 +214,77 @@ class BackupManager(
             if (sawAudio) append(" + audio")
             if (sawRecordings) append(" + recordings")
             append(". Prior state saved as ").append(snapshotName).append(".")
+        }
+    }
+
+    // --- folder-style restore (files pushed one at a time, no zip) --------------
+
+    /** Wipes any half-finished staging and starts a fresh folder restore. */
+    fun beginFolderRestore() {
+        restoreStagingDir.deleteRecursively()
+        restoreStagingDir.mkdirs()
+    }
+
+    /**
+     * The validated on-disk destination for one staged restore file. [path] must be exactly
+     * `songs.db`, `audio/<name>` or `recordings/<name>` -- the same keys [backupFiles] emits;
+     * nested subdirs and `../` escapes are rejected. Parent dirs are created. The caller
+     * streams the request body into the returned file, then calls [commitFolderRestore].
+     */
+    fun restoreStagingTarget(path: String): File {
+        val ok = path == "songs.db" ||
+            ((path.startsWith("audio/") || path.startsWith("recordings/")) &&
+                path.count { it == '/' } == 1 && !path.endsWith("/"))
+        require(ok) { "not a restorable path: $path" }
+
+        val root = restoreStagingDir.canonicalFile
+        val target = File(root, path).canonicalFile
+        require(target.path.startsWith(root.path + File.separator)) { "bad restore path: $path" }
+        target.parentFile?.mkdirs()
+        return target
+    }
+
+    /**
+     * Finishes a folder restore staged via [restoreStagingTarget]: swaps in the staged
+     * songs.db (required) plus the staged audio/ and recordings/ folders (only if any files
+     * were staged for them). The caller ends the process right after.
+     *
+     * Unlike [restoreFromZip], this does *not* snapshot the current library first: a folder
+     * restore is fed from a copy that already lives on the PC, and zipping the whole audio
+     * set to cache just to throw it away would defeat the point of the file-at-a-time route.
+     */
+    fun commitFolderRestore(): String {
+        val stagedDb = File(restoreStagingDir, "songs.db")
+        require(stagedDb.exists() && stagedDb.length() > 0L) {
+            "no songs.db was uploaded -- nothing to restore"
+        }
+        val stagedAudio = File(restoreStagingDir, "audio")
+        val stagedRecordings = File(restoreStagingDir, "recordings")
+        val sawAudio = stagedAudio.isDirectory && stagedAudio.listFiles()?.any { it.isFile } == true
+        val sawRecordings = stagedRecordings.isDirectory && stagedRecordings.listFiles()?.any { it.isFile } == true
+
+        if (sawAudio) {
+            audioDir.deleteRecursively()
+            stagedAudio.renameTo(audioDir)
+        }
+        if (sawRecordings) {
+            recordingsDir.deleteRecursively()
+            stagedRecordings.renameTo(recordingsDir)
+        }
+
+        val db = dbFile()
+        if (db.exists()) db.delete()
+        stagedDb.renameTo(db)
+        File(filesDir, "songs.db-wal").delete()
+        File(filesDir, "songs.db-shm").delete()
+
+        restoreStagingDir.deleteRecursively()
+
+        return buildString {
+            append("Restored songs.db")
+            if (sawAudio) append(" + audio")
+            if (sawRecordings) append(" + recordings")
+            append(".")
         }
     }
 

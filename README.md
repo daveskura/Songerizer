@@ -53,3 +53,40 @@ screen's backup/restore does the same over USB without a script.)
 .\gradlew.bat installDebug
 .\push_audio.ps1
 ```
+
+### Backups (device -> PC)
+
+The tablet is the source of truth for songs and downloaded audio. To pull a full
+copy down:
+
+```powershell
+.\backup_from_tablet.ps1
+```
+
+This writes `backups\songerizer-<timestamp>\` (gitignored) containing `songs.db`,
+`audio\`, `recordings\` and a `manifest.json`. It's a plain `adb pull` of each
+file — nothing is zipped on the device first, so it stays fast on a large
+library. Every run is a full, independent copy.
+
+Alternatives:
+
+- **Admin screen -> "Download backup to a folder…"** — same folder layout, done
+  from the browser (Chrome/Edge) over the in-app HTTP server. `backup_over_http.ps1`
+  is the script form.
+- **Admin screen -> "Download backup .zip"** — a single zip. Slower for big
+  libraries because the device builds the whole zip on its own storage first.
+
+### Restoring (PC -> device)
+
+From the Admin screen, with the server running:
+
+- **"Restore from a folder…"** — pick a `songerizer-<timestamp>` folder (from
+  either backup route above). Each file is uploaded on its own; nothing is zipped,
+  so it stays fast on a big library. No pre-restore snapshot is kept — the folder
+  you're restoring from is already the safety copy.
+- **"Upload & restore .zip"** — the same, from a "Download backup .zip" file.
+  This one snapshots the current library to `backups/pre-restore-*.zip` on the
+  device first (it can't assume you have a copy elsewhere).
+
+Either way, `songs.db` (and `audio/` / `recordings/` if the backup has them) are
+swapped in and the app exits. Reopen it, tap Start server, reload the page.

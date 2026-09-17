@@ -3,6 +3,7 @@ songerizer.ddl
 local.properties
 *.mp3
 backup/
+backups/
 batch_processing/.venv
 batch_processing/__pycache__
 
@@ -14,3 +15,8 @@ batch_processing/__pycache__
 
 # Generated at build time from the repo-root songs.db (see app/build.gradle.kts syncSeedDatabase)
 /app/src/main/assets/songs.db
+
+# word_density_batch.py's working copy (a pull of the device's live songs.db) and run log --
+# not the repo-root songs.db, and shouldn't be committed.
+/songs_device*.db
+/word_density_batch.log

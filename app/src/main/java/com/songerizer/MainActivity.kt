@@ -4,6 +4,10 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -34,11 +38,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,12 +65,15 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -95,11 +104,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
-import com.songerizer.admin.AdminServer
+import com.songerizer.admin.EnrichmentJobs
+import com.songerizer.admin.EnrichmentStatus
+import com.songerizer.admin.MetadataEnrichment
 import com.songerizer.admin.SqlConsole
 import com.songerizer.admin.SqlOutcome
 import com.songerizer.data.local.LocalDatabase
-import com.songerizer.data.local.TechnicalMetadataExtractor
 import com.songerizer.data.local.TempoDetector
 import com.songerizer.data.local.audioFileFor
 import com.songerizer.data.local.findAudioFile
@@ -107,21 +117,23 @@ import com.songerizer.data.local.findGuitarAudioFile
 import com.songerizer.data.local.guitarAudioFileFor
 import com.songerizer.data.local.recordingSlots
 import com.songerizer.data.model.Playlist
+import com.songerizer.data.model.SavedFrequency
 import com.songerizer.data.model.Song
 import com.songerizer.data.remote.ClaudeClient
-import com.songerizer.data.remote.DescriptiveTagFetcher
-import com.songerizer.data.remote.DescriptiveTagResult
 import com.songerizer.data.remote.YouTubeSearchResult
 import com.songerizer.data.remote.downloadYouTubeAudio
 import com.songerizer.data.remote.searchYouTube
 import com.songerizer.data.repository.DynamicPlaylists
 import com.songerizer.data.repository.EinsteinRepository
 import com.songerizer.data.repository.PlaylistRepository
+import com.songerizer.data.repository.SavedFrequencyRepository
 import com.songerizer.data.repository.SongFilter
 import com.songerizer.data.repository.SongMatch
 import com.songerizer.data.repository.SongRepository
 import com.songerizer.data.repository.StatsRepository
 import com.songerizer.ml.MiniLmEmbedder
+import com.songerizer.server.AppServerService
+import com.songerizer.server.AppServerState
 import com.songerizer.ui.theme.SongerizerTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -129,6 +141,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteOrder
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -139,6 +153,7 @@ class MainActivity : ComponentActivity() {
         val statsRepository = StatsRepository(localDatabase)
         val einsteinRepository = EinsteinRepository(localDatabase)
         val playlistRepository = PlaylistRepository(localDatabase)
+        val savedFrequencyRepository = SavedFrequencyRepository(localDatabase)
         // Loads the ~23MB ONNX model + builds an inference session on first use, so this
         // stays lazy rather than adding startup cost to every app launch.
         val miniLmEmbedder by lazy { MiniLmEmbedder.load(applicationContext) }
@@ -151,6 +166,7 @@ class MainActivity : ComponentActivity() {
                         statsRepository = statsRepository,
                         einsteinRepository = einsteinRepository,
                         playlistRepository = playlistRepository,
+                        savedFrequencyRepository = savedFrequencyRepository,
                         localDatabase = localDatabase,
                         miniLmEmbedder = { miniLmEmbedder },
                         modifier = Modifier.padding(innerPadding)
@@ -160,30 +176,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        // Don't leave the Admin server thread running past the app; a config change
-        // (isFinishing == false) keeps it so the connection survives rotation.
-        if (isFinishing) AdminServerHolder.stop()
-    }
-}
-
-/** Process-lifetime holder so the Admin HTTP server survives screen rotation. */
-private object AdminServerHolder {
-    var server: AdminServer? = null
-        private set
-
-    fun start(context: android.content.Context, localDatabase: LocalDatabase) {
-        if (server != null) return
-        server = AdminServer(context.applicationContext, localDatabase).also { it.start() }
-    }
-
-    fun stop() {
-        server?.stop()
-        server = null
-    }
-
-    val isRunning: Boolean get() = server?.isAlive == true
 }
 
 private enum class MenuOption(
@@ -197,6 +189,7 @@ private enum class MenuOption(
     ROCKYOKIE("Rockyokie", R.drawable.menu_rockyokie),
     RECORDING_STUDIO("Recording Studio", R.drawable.menu_recording_studio),
     EINSTEIN("Einstein", R.drawable.menu_einstein),
+    FHZ("FHz", R.drawable.menu_fhz),
     ABOUT("About", R.drawable.menu_about),
     ADMIN("Admin")
 }
@@ -207,6 +200,7 @@ fun SongerizerApp(
     statsRepository: StatsRepository,
     einsteinRepository: EinsteinRepository,
     playlistRepository: PlaylistRepository,
+    savedFrequencyRepository: SavedFrequencyRepository,
     localDatabase: LocalDatabase,
     miniLmEmbedder: () -> MiniLmEmbedder,
     modifier: Modifier = Modifier
@@ -277,6 +271,11 @@ fun SongerizerApp(
             playlistRepository = playlistRepository,
             einsteinRepository = einsteinRepository,
             miniLmEmbedder = miniLmEmbedder,
+            onBack = { currentScreen = null },
+            modifier = modifier
+        )
+        MenuOption.FHZ -> FrequencyScreen(
+            savedFrequencyRepository = savedFrequencyRepository,
             onBack = { currentScreen = null },
             modifier = modifier
         )
@@ -399,6 +398,12 @@ private val ABOUT_ENTRIES = listOf(
         "Kasem is the “content from the internet, but make it usable” wizard. Search on " +
             "YouTube by artist, title, partial lyrics, and more—then convert to MP3 so it can " +
             "live on your mobile device where it belongs."
+    ),
+    AboutEntry(
+        "FHz",
+        "FHz plays a plain sine-wave tone at any frequency you type in, fractions of a Hz " +
+            "included. Test one on demand, or queue up several and let it step through them " +
+            "on a timer while you listen."
     )
 )
 
@@ -443,10 +448,41 @@ private fun AboutScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     }
 }
 
-// Adjustable: songs processed per tap of "Fetch descriptive tags via Claude", and the pause
-// between Claude calls to stay under the API's rate limit. Tune if quota/limits change.
-private const val DESCRIPTIVE_TAGS_BATCH_SIZE = 100
-private const val DESCRIPTIVE_TAGS_DELAY_MS = 4_000L
+// One row per MetadataEnrichment pass on the Admin screen: some start control(s), a spinner +
+// Cancel button while that pass's EnrichmentJobs key is running, and the done/total or final
+// message underneath -- shared here since all four passes need the same surrounding layout, only
+// the start control(s) differ (word density additionally needs a batch-size field, see below).
+@Composable
+private fun EnrichmentControlsRow(
+    jobKey: String,
+    status: EnrichmentStatus,
+    startControls: @Composable RowScope.() -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.padding(bottom = 4.dp)
+    ) {
+        startControls()
+        if (status.running) {
+            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            TextButton(onClick = { EnrichmentJobs.cancel(jobKey) }) { Text("Cancel") }
+        }
+    }
+    val statusText = status.message ?: if (status.running) {
+        if (status.total > 0) "${status.done}/${status.total}…" else "Running…"
+    } else null
+    statusText?.let {
+        Text(text = it, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+    }
+}
+
+@Composable
+private fun EnrichmentPassRow(label: String, jobKey: String, status: EnrichmentStatus, onStart: () -> Unit) {
+    EnrichmentControlsRow(jobKey, status) {
+        Button(onClick = onStart, enabled = !status.running) { Text(label) }
+    }
+}
 
 @Composable
 private fun AdminScreen(
@@ -457,8 +493,9 @@ private fun AdminScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var running by remember { mutableStateOf(AdminServerHolder.isRunning) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var running by remember { mutableStateOf(AppServerState.isAlive) }
+    var serverAddresses by remember { mutableStateOf(AppServerState.addresses) }
+    var error by remember { mutableStateOf<String?>(AppServerState.lastError) }
     var showServer by remember { mutableStateOf(false) }
 
     var sql by rememberSaveable { mutableStateOf("SELECT * FROM songs LIMIT 20") }
@@ -466,15 +503,14 @@ private fun AdminScreen(
     var queryRunning by remember { mutableStateOf(false) }
 
     var showEnrichment by remember { mutableStateOf(false) }
-    var isEnrichingTechnical by remember { mutableStateOf(false) }
-    var technicalProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var technicalStatusMessage by remember { mutableStateOf<String?>(null) }
-    var isEnrichingDescriptive by remember { mutableStateOf(false) }
-    var descriptiveProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var descriptiveStatusMessage by remember { mutableStateOf<String?>(null) }
-    var isEnrichingTempo by remember { mutableStateOf(false) }
-    var tempoProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var tempoStatusMessage by remember { mutableStateOf<String?>(null) }
+    // The technical/tempo/descriptive-tag/word-density passes themselves live in
+    // com.songerizer.admin.MetadataEnrichment; EnrichmentJobs runs them as background jobs owned
+    // by the process (not this Composable), shared with the HTTP server's
+    // /api/admin/enrich/{type}/{start,status,cancel} routes -- so a pass started from the browser
+    // shows up here too, survives navigating away from this screen, and can be cancelled from
+    // either place.
+    val enrichmentStatuses by EnrichmentJobs.statuses.collectAsState()
+    var wordDensityBatchSize by rememberSaveable { mutableStateOf("5") }
 
     fun runSql() {
         if (sql.isBlank() || queryRunning) return
@@ -483,147 +519,6 @@ private fun AdminScreen(
             val result = withContext(Dispatchers.IO) { SqlConsole.run(localDatabase.database, sql) }
             outcome = result
             queryRunning = false
-        }
-    }
-
-    // Local-only pass -- reads bitrate/sample rate/channels/duration/file size straight off
-    // each song's mp3 (see TechnicalMetadataExtractor), no network involved, so the whole
-    // library is reprocessed every tap rather than needing batching/rate limiting.
-    fun runTechnicalEnrichment() {
-        isEnrichingTechnical = true
-        technicalStatusMessage = null
-        scope.launch {
-            try {
-                val songs = songRepository.getAllSongs("title COLLATE NOCASE")
-                var updated = 0
-                var missingAudio = 0
-                songs.forEachIndexed { index, song ->
-                    technicalProgress = (index + 1) to songs.size
-                    val audioFile = findAudioFile(context, song.title)
-                    if (audioFile == null) {
-                        missingAudio++
-                    } else {
-                        val properties = withContext(Dispatchers.IO) {
-                            TechnicalMetadataExtractor.extract(audioFile)
-                        }
-                        songRepository.updateTechnicalProperties(
-                            songId = song.id,
-                            bitrateKbps = properties.bitrateKbps,
-                            sampleRateHz = properties.sampleRateHz,
-                            channels = properties.channels,
-                            durationMs = properties.durationMs,
-                            fileSizeBytes = properties.fileSizeBytes
-                        )
-                        updated++
-                    }
-                }
-                technicalStatusMessage = "Updated $updated song(s); $missingAudio had no local audio file."
-            } catch (e: Exception) {
-                technicalStatusMessage = "Failed: ${e.message}"
-            } finally {
-                isEnrichingTechnical = false
-                technicalProgress = null
-            }
-        }
-    }
-
-    // Local-only pass, like runTechnicalEnrichment -- no network. Unlike that one, this
-    // actually decodes audio (see TempoDetector) rather than just reading container headers,
-    // which is genuinely slow, so it only processes songs with no tempo_bpm yet (see
-    // getSongsNeedingTempo) rather than the whole library every tap -- re-running after adding
-    // new songs only costs time for those new songs, not a full re-decode of everything.
-    // A song whose audio is missing or fails to analyze is left at tempo_bpm = NULL, so it's
-    // naturally retried next time rather than needing a separate "attempted" sentinel.
-    fun runTempoEnrichment() {
-        isEnrichingTempo = true
-        tempoStatusMessage = null
-        scope.launch {
-            try {
-                val songs = songRepository.getSongsNeedingTempo()
-                if (songs.isEmpty()) {
-                    tempoStatusMessage = "All songs already have a tempo estimate."
-                    return@launch
-                }
-                var updated = 0
-                var missingAudio = 0
-                var undetected = 0
-                songs.forEachIndexed { index, song ->
-                    tempoProgress = (index + 1) to songs.size
-                    val audioFile = findAudioFile(context, song.title)
-                    if (audioFile == null) {
-                        missingAudio++
-                    } else {
-                        val bpm = withContext(Dispatchers.Default) { TempoDetector.detect(audioFile) }
-                        if (bpm == null) {
-                            undetected++
-                        } else {
-                            songRepository.updateTempo(song.id, bpm)
-                            updated++
-                        }
-                    }
-                }
-                tempoStatusMessage = "Updated $updated song(s); $missingAudio had no local audio file; " +
-                    "$undetected couldn't be analyzed."
-            } catch (e: Exception) {
-                tempoStatusMessage = "Failed: ${e.message}"
-            } finally {
-                isEnrichingTempo = false
-                tempoProgress = null
-            }
-        }
-    }
-
-    // Claude-backed pass -- only processes DESCRIPTIVE_TAGS_BATCH_SIZE songs per tap (with a
-    // delay between calls) to stay under API rate limits, and only songs that haven't had a
-    // lookup attempted yet, so repeated taps walk the whole library instead of repeating songs.
-    fun runDescriptiveTagsEnrichment() {
-        isEnrichingDescriptive = true
-        descriptiveStatusMessage = null
-        scope.launch {
-            try {
-                val songs = songRepository.getSongsNeedingDescriptiveTags(DESCRIPTIVE_TAGS_BATCH_SIZE)
-                if (songs.isEmpty()) {
-                    descriptiveStatusMessage = "All songs already have descriptive tags."
-                    return@launch
-                }
-                var updated = 0
-                var skipped = 0
-                songs.forEachIndexed { index, song ->
-                    descriptiveProgress = (index + 1) to songs.size
-                    when (val result = DescriptiveTagFetcher.fetch(song.title, song.artist)) {
-                        is DescriptiveTagResult.Success -> {
-                            val tags = result.tags
-                            songRepository.updateDescriptiveTags(
-                                songId = song.id,
-                                album = tags.album,
-                                trackNumber = tags.trackNumber,
-                                year = tags.year,
-                                genre = tags.genre,
-                                albumArtist = tags.albumArtist,
-                                composer = tags.composer,
-                                discNumber = tags.discNumber
-                            )
-                            updated++
-                        }
-                        is DescriptiveTagResult.ParseFailed -> {
-                            songRepository.markMetadataFetchAttempted(song.id)
-                            skipped++
-                        }
-                        is DescriptiveTagResult.RequestFailed -> {
-                            descriptiveStatusMessage =
-                                "Stopped after $updated — Claude request failed: ${result.error.message}"
-                            return@launch
-                        }
-                    }
-                    if (index < songs.size - 1) delay(DESCRIPTIVE_TAGS_DELAY_MS)
-                }
-                descriptiveStatusMessage = "Updated $updated song(s); $skipped couldn't be parsed."
-            } catch (e: Exception) {
-                descriptiveStatusMessage = "Failed: ${e.message}"
-            } finally {
-                isEnrichingDescriptive = false
-                descriptiveProgress = null
-            }
         }
     }
 
@@ -685,7 +580,7 @@ private fun AdminScreen(
         if (outcome !is SqlOutcome.Rows) Spacer(modifier = Modifier.weight(1f))
 
         Text(
-            text = if (showServer) "▾ Backup / restore over USB" else "▸ Backup / restore over USB",
+            text = if (showServer) "▾ Web server" else "▸ Web server",
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
             color = Color(0xFF64B5F6),
@@ -695,27 +590,48 @@ private fun AdminScreen(
         )
         if (showServer) {
             Text(
-                text = if (running) "● Server running — http://localhost:8080" else "○ Server stopped",
+                text = "Serves the whole app (browse/play/search/playlists/FHz, plus this Admin " +
+                    "console) to a browser on another device -- same WiFi, or over Tailscale " +
+                    "from anywhere. No TLS here, so only run it on a trusted network or an " +
+                    "already-encrypted overlay like Tailscale.",
+                fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            Text(
+                text = if (running) "● Server running" else "○ Server stopped",
                 color = if (running) Color(0xFF43A047) else Color.Gray,
                 fontSize = 13.sp,
                 fontFamily = FontFamily.Monospace
             )
-            Text("On the computer, once per session:", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            SelectionContainer {
-                Text(
-                    text = "adb forward tcp:8080 tcp:8080",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(vertical = 2.dp)
-                )
+            if (running) {
+                if (serverAddresses.isEmpty()) {
+                    Text("Resolving address…", fontSize = 12.sp, color = Color.Gray)
+                } else {
+                    Text(
+                        "Connect from a browser at:",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    serverAddresses.forEach { address ->
+                        SelectionContainer {
+                            Text(
+                                text = address,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
             }
-            Text(
-                text = "then open http://localhost:8080 in a browser.",
-                fontSize = 12.sp,
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
             error?.let {
-                Text(text = "Error: $it", color = Color(0xFFE53935), fontSize = 13.sp)
+                Text(
+                    text = "Error: $it",
+                    color = Color(0xFFE53935),
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
             }
         }
 
@@ -733,64 +649,72 @@ private fun AdminScreen(
                 text = "Technical properties (bitrate, sample rate, channels, duration, file " +
                     "size) are read straight off each song's local mp3 -- fast, no network, " +
                     "so the whole library is reprocessed every tap. Tempo (BPM) is estimated " +
-                    "by decoding and analyzing the audio itself, so it's slower -- powers " +
-                    "Kasem/Einstein's Fast Tempo and Slow Tempo dynamic playlists -- and only " +
+                    "by decoding and analyzing the audio itself, so it's slower, and only " +
                     "processes songs without a tempo yet, so tap it again after adding new " +
                     "songs rather than to redo the whole library. Descriptive tags (album, " +
-                    "genre, year, composer, etc.) come from Claude, $DESCRIPTIVE_TAGS_BATCH_SIZE " +
-                    "songs at a time to stay within rate limits -- tap again to keep going " +
-                    "through the rest of the library.",
+                    "genre, year, composer, etc.) come from Claude, 100 songs at a time to " +
+                    "stay within rate limits -- tap again to keep going through the rest of " +
+                    "the library. Word density (words/min) runs on-device speech recognition " +
+                    "over a sample of each song and stores words heard per minute as its own " +
+                    "metric -- a coarse, genre-blind signal (handy for flagging rap-heavy or " +
+                    "instrumental tracks), not a literal lyric count, and needs Android 13+ " +
+                    "with on-device speech recognition available. It powers Kasem/Einstein's " +
+                    "Wordy (top 1/4 by word density) and Less Wordy (bottom 1/4) dynamic " +
+                    "playlists. It's slow enough (several seconds per chunk of each song) that " +
+                    "a full library can take hours, so it only processes a batch of songs per " +
+                    "tap -- set how many below, and tap again later to keep going.",
                 fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 8.dp)
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(bottom = 4.dp)
+            EnrichmentPassRow(
+                label = "Fill technical properties",
+                jobKey = "technical",
+                status = enrichmentStatuses["technical"] ?: EnrichmentStatus(),
+                onStart = { EnrichmentJobs.start("technical") { onProgress, shouldStop -> MetadataEnrichment.runTechnical(context, songRepository, onProgress, shouldStop) } }
+            )
+            EnrichmentPassRow(
+                label = "Detect tempo (BPM)",
+                jobKey = "tempo",
+                status = enrichmentStatuses["tempo"] ?: EnrichmentStatus(),
+                onStart = { EnrichmentJobs.start("tempo") { onProgress, shouldStop -> MetadataEnrichment.runTempo(context, songRepository, onProgress, shouldStop) } }
+            )
+            EnrichmentControlsRow(
+                jobKey = "word-density",
+                status = enrichmentStatuses["word-density"] ?: EnrichmentStatus()
             ) {
+                val wordDensityStatus = enrichmentStatuses["word-density"] ?: EnrichmentStatus()
+                OutlinedTextField(
+                    value = wordDensityBatchSize,
+                    onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) wordDensityBatchSize = it },
+                    label = { Text("Songs") },
+                    singleLine = true,
+                    enabled = !wordDensityStatus.running,
+                    modifier = Modifier.width(90.dp)
+                )
                 Button(
-                    onClick = { runTechnicalEnrichment() },
-                    enabled = !isEnrichingTechnical
-                ) { Text("Fill technical properties") }
-                if (isEnrichingTechnical) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                }
+                    onClick = {
+                        val limit = wordDensityBatchSize.toIntOrNull()?.coerceAtLeast(1) ?: 5
+                        EnrichmentJobs.start("word-density") { onProgress, shouldStop ->
+                            MetadataEnrichment.runWordDensity(context, songRepository, onProgress, shouldStop, limit)
+                        }
+                    },
+                    enabled = !wordDensityStatus.running
+                ) { Text("Detect word density (words/min)") }
             }
-            (technicalStatusMessage ?: technicalProgress?.let { (done, total) -> "$done/$total…" })?.let {
-                Text(text = it, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            TextButton(
+                onClick = {
+                    sql = "SELECT title, artist, word_count, word_density_wpm FROM songs " +
+                        "WHERE word_density_wpm IS NOT NULL ORDER BY word_density_wpm DESC"
+                    runSql()
+                },
                 modifier = Modifier.padding(bottom = 4.dp)
-            ) {
-                Button(
-                    onClick = { runTempoEnrichment() },
-                    enabled = !isEnrichingTempo
-                ) { Text("Detect tempo (BPM)") }
-                if (isEnrichingTempo) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                }
-            }
-            (tempoStatusMessage ?: tempoProgress?.let { (done, total) -> "$done/$total…" })?.let {
-                Text(text = it, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(bottom = 4.dp)
-            ) {
-                Button(
-                    onClick = { runDescriptiveTagsEnrichment() },
-                    enabled = !isEnrichingDescriptive
-                ) { Text("Fetch descriptive tags via Claude") }
-                if (isEnrichingDescriptive) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                }
-            }
-            (descriptiveStatusMessage ?: descriptiveProgress?.let { (done, total) -> "$done/$total…" })?.let {
-                Text(text = it, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
-            }
+            ) { Text("View word-density results (jumps to the SQL box above)") }
+            EnrichmentPassRow(
+                label = "Fetch descriptive tags via Claude",
+                jobKey = "descriptive-tags",
+                status = enrichmentStatuses["descriptive-tags"] ?: EnrichmentStatus(),
+                onStart = { EnrichmentJobs.start("descriptive-tags") { onProgress, shouldStop -> MetadataEnrichment.runDescriptiveTags(songRepository, onProgress, shouldStop) } }
+            )
         }
 
         BottomActionBar(
@@ -799,17 +723,25 @@ private fun AdminScreen(
             actions = listOf(
                 if (running) {
                     IconAction(glyph = "■", description = "Stop server", containerColor = Color(0xFFE53935)) {
-                        AdminServerHolder.stop()
+                        AppServerService.stop(context)
                         running = false
+                        serverAddresses = emptyList()
                         error = null
                     }
                 } else {
                     IconAction(glyph = "▶", description = "Start server") {
                         try {
-                            AdminServerHolder.start(context, localDatabase)
+                            AppServerService.start(context)
                             running = true
                             error = null
                             showServer = true
+                            // Give the service a moment to bind + resolve its addresses.
+                            scope.launch {
+                                delay(500)
+                                running = AppServerState.isAlive
+                                serverAddresses = AppServerState.addresses
+                                error = AppServerState.lastError
+                            }
                         } catch (e: Exception) {
                             error = e.message ?: "couldn't start server"
                             showServer = true
@@ -906,13 +838,23 @@ private fun KasemScreen(
 ) {
     val context = LocalContext.current
     var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    // False only once the initial load below has actually finished -- distinguishes "still
+    // loading" from "genuinely no saved playlists" so the empty-state text below doesn't flash
+    // during the brief window where playlists is still its initial emptyList().
+    var isLoadingPlaylists by remember { mutableStateOf(true) }
     // Loaded alongside playlists so both the dynamic-playlist song counts and startDj() (which
     // needs to resolve a dynamic playlist's membership) can reuse it without re-querying.
     var allSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
-    var selectedPlaylistIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var shuffle by remember { mutableStateOf(true) }
+    // Name of the playlist currently queued up, shown in the "DJ Playlist: <name>" header
+    // while playing. Only one playlist can be playing at a time -- tapping one jumps straight
+    // into playback rather than accumulating a multi-playlist selection.
+    var currentPlaylistName by remember { mutableStateOf<String?>(null) }
 
     var queue by remember { mutableStateOf<List<Song>>(emptyList()) }
+    // Song ids that entered the queue via the Guitar Backing Tracks dynamic playlist -- the
+    // playback effect below plays their "_guitar" backing track rather than the full mix.
+    var guitarTrackSongIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var queueIndex by remember { mutableStateOf(0) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
@@ -936,6 +878,7 @@ private fun KasemScreen(
         val songs = songRepository.getAllSongs("title COLLATE NOCASE")
         allSongs = songs
         playlists = DynamicPlaylists.getAll(context, songs) + playlistRepository.getAllPlaylists()
+        isLoadingPlaylists = false
     }
 
     DisposableEffect(Unit) {
@@ -1020,7 +963,13 @@ private fun KasemScreen(
         isLoadingTrack = true
         statusMessage = null
         val song = queue[queueIndex]
-        var audioFile = findAudioFile(context, song.title)
+        // Songs pulled in via the Guitar Backing Tracks playlist play their hand-copied
+        // "_guitar" track; fall back to the full mix if that file has since gone missing.
+        var audioFile = if (song.id in guitarTrackSongIds) {
+            findGuitarAudioFile(context, song.title) ?: findAudioFile(context, song.title)
+        } else {
+            findAudioFile(context, song.title)
+        }
         if (audioFile == null) {
             val destination = audioFileFor(context, song.title)
             if (destination != null) {
@@ -1075,23 +1024,27 @@ private fun KasemScreen(
         armed = false
     }
 
-    fun startDj() {
+    fun startDj(playlist: Playlist) {
         scope.launch {
-            val songs = selectedPlaylistIds.flatMap { id ->
-                if (DynamicPlaylists.isDynamic(id)) {
-                    DynamicPlaylists.songsFor(id, context, allSongs)
-                } else {
-                    playlistRepository.getSongsForPlaylist(id)
-                }
-            }.distinctBy { it.id }
+            val songs = if (DynamicPlaylists.isDynamic(playlist.id)) {
+                DynamicPlaylists.songsFor(playlist.id, context, allSongs)
+            } else {
+                playlistRepository.getSongsForPlaylist(playlist.id)
+            }
             if (songs.isEmpty()) {
-                statusMessage = "Selected playlists have no songs."
+                statusMessage = "That playlist has no songs."
                 return@launch
             }
             releasePlayer()
             armed = false
             consecutiveFailures = 0
             queueIndex = 0
+            guitarTrackSongIds = if (playlist.id == DynamicPlaylists.GUITAR_BACKING_TRACKS_ID) {
+                songs.map { it.id }.toSet()
+            } else {
+                emptySet()
+            }
+            currentPlaylistName = playlist.name
             queue = if (shuffle) songs.shuffled() else songs
         }
     }
@@ -1102,6 +1055,7 @@ private fun KasemScreen(
         queue = emptyList()
         queueIndex = 0
         statusMessage = null
+        currentPlaylistName = null
     }
 
     if (queue.isEmpty()) {
@@ -1112,41 +1066,42 @@ private fun KasemScreen(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(bottom = 8.dp)
             )
-            Text("Pick one or more playlists to play.", fontSize = 16.sp, modifier = Modifier.padding(bottom = 8.dp))
+            Text("Pick a playlist to play.", fontSize = 16.sp, modifier = Modifier.padding(bottom = 8.dp))
 
-            LazyColumn(modifier = Modifier.weight(1f)) {
-                items(playlists, key = { it.id }) { playlist ->
-                    val checked = selectedPlaylistIds.contains(playlist.id)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                selectedPlaylistIds = if (checked) {
-                                    selectedPlaylistIds - playlist.id
-                                } else {
-                                    selectedPlaylistIds + playlist.id
-                                }
-                            }
-                            .padding(vertical = 4.dp, horizontal = 4.dp)
-                    ) {
-                        Checkbox(checked = checked, onCheckedChange = null)
-                        Column(modifier = Modifier.padding(start = 4.dp)) {
-                            Text(text = playlist.name, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            Text(
-                                text = if (playlist.songCount == 1) "1 song" else "${playlist.songCount} songs",
-                                fontSize = 14.sp
-                            )
-                        }
+            if (isLoadingPlaylists) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Text("Loading playlists…", fontSize = 16.sp, modifier = Modifier.padding(top = 12.dp))
                     }
                 }
-                if (playlists.none { !it.isDynamic }) {
-                    item {
-                        Text(
-                            "No saved playlists yet — build one in Einstein, or just play a dynamic list above.",
-                            fontSize = 16.sp,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
+            } else {
+                LazyColumn(modifier = Modifier.weight(1f)) {
+                    items(playlists, key = { it.id }) { playlist ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { startDj(playlist) }
+                                .padding(vertical = 4.dp, horizontal = 4.dp)
+                        ) {
+                            Column {
+                                Text(text = playlist.name, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = if (playlist.songCount == 1) "1 song" else "${playlist.songCount} songs",
+                                    fontSize = 14.sp
+                                )
+                            }
+                        }
+                    }
+                    if (playlists.none { !it.isDynamic }) {
+                        item {
+                            Text(
+                                "No saved playlists yet — build one in Einstein, or just play a dynamic list above.",
+                                fontSize = 16.sp,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1165,16 +1120,7 @@ private fun KasemScreen(
                 Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
             }
 
-            BottomActionBar(
-                onBack = onBack,
-                actions = listOf(
-                    IconAction(
-                        glyph = "▶",
-                        description = "Start DJ",
-                        enabled = selectedPlaylistIds.isNotEmpty()
-                    ) { startDj() }
-                )
-            )
+            BottomActionBar(onBack = onBack)
         }
         return
     }
@@ -1182,7 +1128,7 @@ private fun KasemScreen(
     val currentSong = queue.getOrNull(queueIndex)
     Column(modifier = modifier.fillMaxHeight()) {
         Text(
-            text = "Kasem — DJ",
+            text = "DJ Playlist: ${currentPlaylistName.orEmpty()}",
             fontSize = 24.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(bottom = 8.dp)
@@ -1249,6 +1195,242 @@ private fun KasemScreen(
         }
 
         BottomActionBar(onBack = { backToPlaylists() }, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+private const val TONE_SAMPLE_RATE_HZ = 44100
+
+/**
+ * Drives a single AudioTrack with a continuously-generated sine wave. Runs its own write
+ * loop on a background thread (AudioTrack.write blocks until the device has room) so the
+ * Compose side just calls start()/setFrequency()/stop(); frequency changes take effect on
+ * the next ~1024-sample chunk without restarting the track, which is what lets the FHz
+ * sequence player glide from one queued frequency to the next with no click or gap.
+ */
+private class ToneOscillator {
+    @Volatile private var frequencyHz = 440.0
+    @Volatile private var running = false
+    private var thread: Thread? = null
+
+    fun setFrequency(hz: Double) {
+        frequencyHz = hz
+    }
+
+    fun start() {
+        if (running) return
+        running = true
+        thread = Thread {
+            val minBufferSize = AudioTrack.getMinBufferSize(
+                TONE_SAMPLE_RATE_HZ,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            val track = AudioTrack(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build(),
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(TONE_SAMPLE_RATE_HZ)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build(),
+                maxOf(minBufferSize, TONE_SAMPLE_RATE_HZ / 10),
+                AudioTrack.MODE_STREAM,
+                AudioManager.AUDIO_SESSION_ID_GENERATE
+            )
+            track.play()
+            var phase = 0.0
+            val chunk = ShortArray(1024)
+            val twoPi = 2.0 * Math.PI
+            while (running) {
+                val phaseIncrement = twoPi * frequencyHz / TONE_SAMPLE_RATE_HZ
+                for (i in chunk.indices) {
+                    chunk[i] = (sin(phase) * Short.MAX_VALUE * 0.5).toInt().toShort()
+                    phase += phaseIncrement
+                    if (phase > twoPi) phase -= twoPi
+                }
+                track.write(chunk, 0, chunk.size)
+            }
+            track.stop()
+            track.release()
+        }.apply { start() }
+    }
+
+    fun stop() {
+        running = false
+        thread?.join(500)
+        thread = null
+    }
+}
+
+/** Renders e.g. 417.0 as "417" but 417.5 as "417.5", for compact saved/queued tone labels. */
+private fun formatHz(hz: Double): String =
+    if (hz == hz.toLong().toDouble()) hz.toLong().toString() else hz.toString()
+
+/**
+ * FHz plays a single sine-wave tone through the phone speaker at any frequency (fractional
+ * Hz allowed) for by-ear frequency testing. "Test a frequency" plays one tone on demand,
+ * live-updating if you edit the number while it's playing. "Saved tones" lets a tried
+ * frequency be kept with a free-text comment (e.g. "relaxing", "claims to be healing") and
+ * picked back out of the list on a later visit.
+ */
+@Composable
+private fun FrequencyScreen(
+    savedFrequencyRepository: SavedFrequencyRepository,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val oscillator = remember { ToneOscillator() }
+    DisposableEffect(Unit) { onDispose { oscillator.stop() } }
+    val coroutineScope = rememberCoroutineScope()
+
+    var manualFrequencyText by rememberSaveable { mutableStateOf("440") }
+    var isManualPlaying by remember { mutableStateOf(false) }
+
+    var savedFrequencies by remember { mutableStateOf<List<SavedFrequency>>(emptyList()) }
+    var isSavingComment by remember { mutableStateOf(false) }
+    var saveCommentText by rememberSaveable { mutableStateOf("") }
+
+    fun refreshSavedFrequencies() {
+        coroutineScope.launch { savedFrequencies = savedFrequencyRepository.getAll() }
+    }
+
+    LaunchedEffect(Unit) { refreshSavedFrequencies() }
+
+    // Live-updates the manual test tone as the frequency field is edited while playing,
+    // instead of requiring a stop/replay to hear the new value.
+    LaunchedEffect(manualFrequencyText, isManualPlaying) {
+        if (isManualPlaying) {
+            manualFrequencyText.toDoubleOrNull()?.takeIf { it > 0 }?.let { oscillator.setFrequency(it) }
+        }
+    }
+
+    fun toggleManualPlay() {
+        val freq = manualFrequencyText.toDoubleOrNull()
+        if (isManualPlaying) {
+            isManualPlaying = false
+            oscillator.stop()
+        } else if (freq != null && freq > 0) {
+            oscillator.setFrequency(freq)
+            oscillator.start()
+            isManualPlaying = true
+        }
+    }
+
+    fun saveCurrentFrequency() {
+        val freq = manualFrequencyText.toDoubleOrNull()
+        if (freq == null || freq <= 0) return
+        val comment = saveCommentText.trim()
+        coroutineScope.launch {
+            savedFrequencyRepository.save(freq, comment)
+            refreshSavedFrequencies()
+        }
+        saveCommentText = ""
+        isSavingComment = false
+    }
+
+    fun deleteSavedFrequency(id: Int) {
+        coroutineScope.launch {
+            savedFrequencyRepository.delete(id)
+            refreshSavedFrequencies()
+        }
+    }
+
+    Column(modifier = modifier.fillMaxHeight()) {
+        Text(
+            text = "FHz",
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+        ) {
+            Text("Test a frequency", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 16.dp)) {
+                OutlinedTextField(
+                    value = manualFrequencyText,
+                    onValueChange = { manualFrequencyText = it },
+                    label = { Text("Hz") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.width(140.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Button(onClick = { toggleManualPlay() }) {
+                    Text(if (isManualPlaying) "Stop" else "Play")
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                OutlinedButton(
+                    onClick = { isSavingComment = true },
+                    enabled = manualFrequencyText.toDoubleOrNull()?.let { it > 0 } == true
+                ) {
+                    Text("Save")
+                }
+            }
+
+            if (isSavingComment) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 16.dp)) {
+                    OutlinedTextField(
+                        value = saveCommentText,
+                        onValueChange = { saveCommentText = it },
+                        label = { Text("Comment, e.g. relaxing") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { saveCurrentFrequency() }),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Button(onClick = { saveCurrentFrequency() }) { Text("Save") }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    TextButton(onClick = { isSavingComment = false; saveCommentText = "" }) { Text("Cancel") }
+                }
+            }
+
+            if (savedFrequencies.isNotEmpty()) {
+                Text("Saved tones", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 4.dp))
+                savedFrequencies.forEach { saved ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isManualPlaying) {
+                                manualFrequencyText = formatHz(saved.frequencyHz)
+                            }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (saved.comment.isBlank()) {
+                                "${formatHz(saved.frequencyHz)} Hz"
+                            } else {
+                                "${formatHz(saved.frequencyHz)} Hz — ${saved.comment}"
+                            },
+                            fontSize = 16.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "✕",
+                            fontSize = 16.sp,
+                            modifier = Modifier
+                                .clickable { deleteSavedFrequency(saved.id) }
+                                .padding(8.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+
+        BottomActionBar(onBack = {
+            oscillator.stop()
+            isManualPlaying = false
+            onBack()
+        })
     }
 }
 
@@ -2932,7 +3114,27 @@ fun SongDetailScreen(
     var isPlayingAudio by remember(song.id) { mutableStateOf(false) }
     var isDownloading by remember(song.id) { mutableStateOf(false) }
     var downloadStatusMessage by remember(song.id) { mutableStateOf<String?>(null) }
+    // Re-runs TempoDetector against this one song's audio without touching the stored
+    // tempo_bpm -- lets you spot-check a handful of songs whose real BPM you know before
+    // deciding a detector change is actually worth re-running over the whole library.
+    var isCheckingTempo by remember(song.id) { mutableStateOf(false) }
+    var tempoCheckResult by remember(song.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+
+    fun checkTempo() {
+        val file = audioFile ?: return
+        isCheckingTempo = true
+        tempoCheckResult = null
+        scope.launch {
+            val bpm = withContext(Dispatchers.Default) { TempoDetector.detect(file) }
+            val stored = song.tempoBpm?.roundToInt()
+            tempoCheckResult = when {
+                bpm == null -> "Couldn't detect a beat period." + (stored?.let { " (stored: $it BPM)" } ?: "")
+                else -> "Just detected: ${bpm.roundToInt()} BPM" + (stored?.let { " (stored: $it BPM)" } ?: "")
+            }
+            isCheckingTempo = false
+        }
+    }
 
     fun downloadFromInternet() {
         isDownloading = true
@@ -2993,7 +3195,8 @@ fun SongDetailScreen(
         Text(text = song.title, fontSize = 24.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(bottom = 4.dp))
         Text(
-            text = "${song.artist}  •  Key: ${song.songKey}  •  Capo: ${song.capo}",
+            text = "${song.artist}  •  Key: ${song.songKey}  •  Capo: ${song.capo}" +
+                (song.tempoBpm?.let { "  •  Tempo: ${it.roundToInt()} BPM" } ?: ""),
             fontSize = 16.sp,
             modifier = Modifier.padding(bottom = 8.dp)
         )
@@ -3109,10 +3312,23 @@ fun SongDetailScreen(
                         ) { downloadFromInternet() }
                     )
                 }
+                if (audioFile != null) {
+                    add(
+                        IconAction(
+                            glyph = "🥁",
+                            description = "Re-check tempo",
+                            enabled = !isCheckingTempo,
+                            isLoading = isCheckingTempo
+                        ) { checkTempo() }
+                    )
+                }
             }
         )
         downloadStatusMessage?.let {
             Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(top = 8.dp))
+        }
+        tempoCheckResult?.let {
+            Text(text = it, color = Color(0xFF64B5F6), modifier = Modifier.padding(top = 8.dp))
         }
     }
 }

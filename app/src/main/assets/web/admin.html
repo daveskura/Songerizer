@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Songerizer &mdash; Admin</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ctext y='19' font-size='19'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E">
+<style>
+  .tables-list { display: flex; flex-wrap: wrap; gap: 8px; }
+  .tables-list button { background: transparent; color: var(--text); }
+  .tables-list button.active { background: var(--accent); color: #fff; }
+  .pager { display: flex; gap: 8px; align-items: center; margin-top: 10px; font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+<nav class="top">
+  <span class="brand">🎵 Songerizer</span>
+  <a href="/">🎵 Songs</a>
+  <a href="/playlists.html">📂 Playlists</a>
+  <a href="/fhz.html">〰️ FHz</a>
+  <a href="/admin.html" class="active">🛠️ Admin</a>
+</nav>
+<div class="wrap">
+  <h1>Songerizer Admin</h1>
+  <p class="sub">Backup/restore, the SQL console, and library-wide metadata enrichment.</p>
+
+  <section>
+    <h2>Backup</h2>
+    <p id="backupInfo" class="sub" style="margin:0 0 8px">Loading&hellip;</p>
+    <div id="backupWarn" class="msg" style="margin:0 0 12px"></div>
+    <div class="row">
+      <button id="backupFolderBtn">Download backup to a folder&hellip;</button>
+      <button id="backupBtn" class="secondary">Download backup .zip</button>
+    </div>
+    <p class="sub" style="margin:8px 0 0">
+      &ldquo;To a folder&rdquo; copies each file straight into a new
+      <code>songerizer-&lt;timestamp&gt;</code> folder you pick &mdash; nothing is zipped on
+      the device first, so it&rsquo;s much faster for a big library. Chrome/Edge only;
+      otherwise use <code>backup_from_tablet.ps1</code>.
+    </p>
+    <div id="backupMsg" class="msg"></div>
+  </section>
+
+  <section>
+    <h2>Restore</h2>
+    <p class="sub" style="margin:0 0 12px">Replaces <code>songs.db</code>, <code>audio/</code> and <code>recordings/</code> with a backup. The app exits when done &mdash; reopen it, Start server, reload this page. (A <code>.zip</code> restore snapshots the current library to <code>backups/pre-restore-*.zip</code> first; the folder restore doesn&rsquo;t &mdash; it&rsquo;s fed from a copy that&rsquo;s already on your PC.)</p>
+    <div class="row">
+      <button id="restoreFolderBtn" class="danger">Restore from a folder&hellip;</button>
+    </div>
+    <p class="sub" style="margin:8px 0 0">
+      Pick a <code>songerizer-&lt;timestamp&gt;</code> folder made by &ldquo;Download backup to a
+      folder&rdquo; or <code>backup_from_tablet.ps1</code>. Files upload one at a time &mdash;
+      nothing is zipped, so it&rsquo;s fast for a big library. Chrome/Edge only.
+    </p>
+    <div class="row" style="margin-top:14px">
+      <input type="file" id="restoreFile" accept=".zip,application/zip">
+      <button id="restoreBtn" class="danger">Upload &amp; restore .zip</button>
+    </div>
+    <div id="restoreMsg" class="msg"></div>
+  </section>
+
+  <section>
+    <h2>Enrich song metadata</h2>
+    <p class="sub" style="margin:0 0 8px">
+      Technical properties (bitrate, sample rate, channels, duration, file size) are read
+      straight off each song's local mp3 &mdash; fast, no network, so the whole library is
+      reprocessed every run. Tempo (BPM) is estimated by decoding and analyzing the audio
+      itself, so it's slower, and only processes songs without a tempo yet. Descriptive tags
+      (album, genre, year, composer, etc.) come from Claude, 100 songs at a time to stay within
+      rate limits &mdash; run again to keep going through the rest of the library. Word density
+      (words/min) runs on-device speech recognition over a sample of each song and stores words
+      heard per minute as its own metric &mdash; a coarse, genre-blind signal (handy for flagging
+      rap-heavy or instrumental tracks), not a literal lyric count, and needs Android 13+ with
+      on-device speech recognition available. It powers Kasem/Einstein's Wordy (top 1/4 by word
+      density) and Less Wordy (bottom 1/4) dynamic playlists. It's slow enough (several seconds
+      per chunk of each song) that a full library can take hours, so it only processes a small
+      batch of songs per click &mdash; set how many below, and click it again later to keep
+      going. These can take a while for a big library; a button stays disabled while its own
+      pass is running.
+    </p>
+    <div class="row" style="margin-bottom:8px">
+      <button id="enrichTechnicalBtn" class="secondary">Fill technical properties</button>
+      <button id="enrichTempoBtn" class="secondary">Detect tempo (BPM)</button>
+      <button id="enrichDescriptiveBtn" class="secondary">Fetch descriptive tags via Claude</button>
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <button id="enrichWordDensityBtn" class="secondary">Detect word density (words/min)</button>
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)">
+        songs per run:
+        <input type="number" id="wordDensityBatchSize" value="5" min="1" style="width:60px">
+      </label>
+      <button id="wordDensityViewBtn" type="button" class="secondary">View results</button>
+    </div>
+    <div id="enrichMsg" class="msg"></div>
+  </section>
+
+  <section>
+    <h2>Tables</h2>
+    <div class="row">
+      <button id="tablesBtn" class="secondary">Load tables</button>
+    </div>
+    <div id="tablesList" class="tables-list" style="margin-top:12px"></div>
+    <div id="tableView"></div>
+  </section>
+
+  <section>
+    <h2>SQL</h2>
+    <textarea id="sql" placeholder="SELECT * FROM songs LIMIT 20;"></textarea>
+    <div class="row" style="margin-top:10px">
+      <button id="runBtn">Run</button>
+      <span class="sub" style="margin:0">SELECT / WITH / PRAGMA / EXPLAIN return rows; anything else is executed.</span>
+    </div>
+    <div id="sqlMsg" class="msg"></div>
+    <div id="sqlView"></div>
+  </section>
+</div>
+
+<script src="/app.js"></script>
+<script>
+function fmtBytes(n) {
+  if (n == null) return "?";
+  const u = ["B", "KB", "MB", "GB"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return n.toFixed(i === 0 ? 0 : 1) + " " + u[i];
+}
+
+function renderGrid(container, columns, rows, truncated) {
+  if (!columns || !columns.length) { container.innerHTML = '<p class="sub">No columns.</p>'; return; }
+  let html = '<div class="grid-scroll"><table><thead><tr>';
+  for (const c of columns) html += "<th>" + escapeHtml(c) + "</th>";
+  html += "</tr></thead><tbody>";
+  for (const r of rows) {
+    html += "<tr>";
+    for (const v of r) {
+      if (v === null) html += '<td class="null">NULL</td>';
+      else html += "<td>" + escapeHtml(String(v)) + "</td>";
+    }
+    html += "</tr>";
+  }
+  html += "</tbody></table></div>";
+  html += '<div class="pager">' + rows.length + " row(s)" + (truncated ? " &mdash; truncated at 5000" : "") + "</div>";
+  container.innerHTML = html;
+}
+
+async function loadBackupInfo() {
+  const info = $("backupInfo"), warn = $("backupWarn");
+  warn.textContent = ""; warn.className = "msg";
+  try {
+    const j = await fetchJson("/api/backup-info");
+    const samples = (j.audioSamples || []).slice(0, 4).map(escapeHtml).join(", ");
+    info.innerHTML =
+      "<b>songs.db</b> " + fmtBytes(j.dbBytes) + "<br>" +
+      "<b>" + j.audioCount + "</b> audio files " + fmtBytes(j.audioBytes) +
+        (samples ? ' &mdash; e.g. ' + samples + (j.audioCount > 4 ? ", &hellip;" : "") : "") + "<br>" +
+      "<b>" + j.recordingCount + "</b> recordings " + fmtBytes(j.recordingBytes) + "<br>" +
+      "<b>total " + fmtBytes(j.totalBytes) + "</b><br>" +
+      '<span style="color:var(--muted)">from <code>' + escapeHtml(j.audioDir || "?") + "</code></span>";
+    if (j.audioCount === 0) {
+      warn.className = "msg err";
+      warn.textContent =
+        "No MP3s found on the device in that folder — this backup would be database-only. " +
+        "Push them with push_audio.ps1, or restore a backup that contains them, then reload.";
+    }
+  } catch (e) {
+    info.textContent = "Could not read backup info: " + e.message;
+  }
+}
+
+$("backupBtn").onclick = () => {
+  $("backupMsg").className = "msg";
+  $("backupMsg").textContent = "Starting download…";
+  window.location = "/backup";
+  setTimeout(() => { $("backupMsg").textContent = ""; }, 4000);
+};
+
+$("backupFolderBtn").onclick = async () => {
+  const msg = $("backupMsg");
+  if (!window.showDirectoryPicker) {
+    msg.className = "msg err";
+    msg.textContent = "This browser has no folder picker. Use Chrome or Edge, or run backup_from_tablet.ps1.";
+    return;
+  }
+  let parentDir;
+  try {
+    parentDir = await window.showDirectoryPicker({ mode: "readwrite" });
+  } catch (e) {
+    return; // user cancelled the picker
+  }
+  msg.className = "msg";
+  msg.textContent = "Reading backup manifest…";
+  try {
+    const manifest = await fetchJson("/api/backup-manifest");
+    const dir = await parentDir.getDirectoryHandle("songerizer-" + manifest.createdAt, { create: true });
+    const total = manifest.files.length;
+    const totalBytes = manifest.files.reduce((s, f) => s + f.bytes, 0);
+    let done = 0, doneBytes = 0;
+
+    for (const f of manifest.files) {
+      const parts = f.path.split("/");
+      let folder = dir;
+      for (let i = 0; i < parts.length - 1; i++) {
+        folder = await folder.getDirectoryHandle(parts[i], { create: true });
+      }
+      const fileHandle = await folder.getFileHandle(parts[parts.length - 1], { create: true });
+      const writable = await fileHandle.createWritable();
+      const resp = await fetch("/backup/file?path=" + encodeURIComponent(f.path));
+      if (!resp.ok) throw new Error("HTTP " + resp.status + " for " + f.path);
+      await resp.body.pipeTo(writable);
+      done++; doneBytes += f.bytes;
+      msg.textContent = "Copied " + done + "/" + total + " files (" +
+        fmtBytes(doneBytes) + " / " + fmtBytes(totalBytes) + ") — " + f.path;
+    }
+
+    const mh = await dir.getFileHandle("manifest.json", { create: true });
+    const mw = await mh.createWritable();
+    await mw.write(JSON.stringify(manifest, null, 2));
+    await mw.close();
+
+    msg.className = "msg ok";
+    msg.textContent = "Done — " + total + " files (" + fmtBytes(totalBytes) +
+      ") saved to songerizer-" + manifest.createdAt + "/.";
+  } catch (e) {
+    msg.className = "msg err";
+    msg.textContent = "Backup failed: " + (e.message || e);
+  }
+};
+
+$("restoreFolderBtn").onclick = async () => {
+  const msg = $("restoreMsg");
+  if (!window.showDirectoryPicker) {
+    msg.className = "msg err";
+    msg.textContent = "This browser has no folder picker. Use Chrome or Edge, or restore a .zip below.";
+    return;
+  }
+  let dir;
+  try {
+    dir = await window.showDirectoryPicker();
+  } catch (e) {
+    return; // user cancelled the picker
+  }
+
+  msg.className = "msg";
+  msg.textContent = "Reading folder…";
+
+  const items = [];
+  try {
+    for await (const [name, handle] of dir.entries()) {
+      if (handle.kind === "file" && name === "songs.db") {
+        items.push({ path: "songs.db", handle });
+      } else if (handle.kind === "directory" && (name === "audio" || name === "recordings")) {
+        for await (const [fname, fhandle] of handle.entries()) {
+          if (fhandle.kind === "file") items.push({ path: name + "/" + fname, handle: fhandle });
+        }
+      }
+    }
+  } catch (e) {
+    msg.className = "msg err";
+    msg.textContent = "Couldn't read that folder: " + (e.message || e);
+    return;
+  }
+
+  if (!items.some((it) => it.path === "songs.db")) {
+    msg.className = "msg err";
+    msg.textContent = "That folder has no songs.db at its top level — pick a songerizer-<timestamp> backup folder.";
+    return;
+  }
+
+  const files = await Promise.all(items.map(async (it) => {
+    const file = await it.handle.getFile();
+    return { path: it.path, file, bytes: file.size };
+  }));
+  const totalBytes = files.reduce((s, f) => s + f.bytes, 0);
+  const audioN = files.filter((f) => f.path.startsWith("audio/")).length;
+  const recN = files.filter((f) => f.path.startsWith("recordings/")).length;
+
+  if (!confirm("Replace the current library with songs.db + " + audioN + " audio + " + recN +
+      " recordings (" + fmtBytes(totalBytes) + ")?\n\nThis overwrites what's on the device. The app exits when done.")) return;
+
+  try {
+    await fetch("/restore/begin", { method: "POST" });
+    let done = 0, doneBytes = 0;
+    for (const f of files) {
+      const r = await fetch("/restore/file?path=" + encodeURIComponent(f.path), {
+        method: "POST", body: f.file, headers: { "Content-Type": "application/octet-stream" }
+      });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        throw new Error((j.error || j.message || ("HTTP " + r.status)) + " — " + f.path);
+      }
+      done++; doneBytes += f.bytes;
+      msg.textContent = "Uploaded " + done + "/" + files.length + " (" +
+        fmtBytes(doneBytes) + " / " + fmtBytes(totalBytes) + ") — " + f.path;
+    }
+
+    msg.textContent = "Swapping files in…";
+    try {
+      const r = await fetch("/restore/commit", { method: "POST" });
+      const j = await r.json();
+      if (j.ok) {
+        msg.className = "msg ok";
+        msg.textContent = j.message + "\n\nThe app has exited. Reopen it on the device, tap Start server, then reload this page.";
+      } else {
+        msg.className = "msg err";
+        msg.textContent = "Restore failed: " + j.message;
+      }
+    } catch (e) {
+      msg.className = "msg ok";
+      msg.textContent = "Commit sent. If the app exited, the restore likely succeeded — reopen it, Start server, reload.";
+    }
+  } catch (e) {
+    msg.className = "msg err";
+    msg.textContent = "Restore failed: " + (e.message || e);
+  }
+};
+
+$("restoreBtn").onclick = async () => {
+  const f = $("restoreFile").files[0];
+  const msg = $("restoreMsg");
+  if (!f) { msg.className = "msg err"; msg.textContent = "Pick a backup zip first."; return; }
+  if (!confirm("Replace the database and audio with \"" + f.name + "\"? The app will exit when done.")) return;
+  msg.className = "msg";
+  msg.textContent = "Uploading " + fmtBytes(f.size) + " and restoring…";
+  try {
+    const r = await fetch("/restore", { method: "POST", body: f, headers: { "Content-Type": "application/zip" } });
+    const j = await r.json();
+    if (j.ok) {
+      msg.className = "msg ok";
+      msg.textContent = j.message + "\n\nThe app has exited. Reopen it on the device, tap Start server, then reload this page.";
+    } else {
+      msg.className = "msg err";
+      msg.textContent = "Restore failed: " + j.message;
+    }
+  } catch (e) {
+    msg.className = "msg ok";
+    msg.textContent = "Upload sent. If the app exited, the restore likely succeeded — reopen it, Start server, reload.";
+  }
+};
+
+// Each pass runs as a background job on the device (see EnrichmentJobs) rather than blocking
+// this request, since word-density in particular can take many minutes for a big library --
+// start it, then poll status until it's no longer running, with a Cancel button while it is.
+const ENRICH_BUTTON_IDS = {
+  "technical": "enrichTechnicalBtn",
+  "tempo": "enrichTempoBtn",
+  "descriptive-tags": "enrichDescriptiveBtn",
+  "word-density": "enrichWordDensityBtn"
+};
+let enrichActiveType = null;
+let enrichPollTimer = null;
+
+function enrichButtons() { return Object.values(ENRICH_BUTTON_IDS).map((id) => $(id)); }
+
+function renderEnrichRunning(type, status) {
+  const msg = $("enrichMsg");
+  msg.className = "msg";
+  msg.innerHTML = "";
+  const text = document.createElement("span");
+  text.textContent = (status.total ? (status.done + "/" + status.total + " — ") : "") +
+    "Running " + type + "…";
+  msg.appendChild(text);
+  const cancelBtn = document.createElement("button");
+  cancelBtn.textContent = "Cancel";
+  cancelBtn.className = "secondary";
+  cancelBtn.style.marginLeft = "10px";
+  cancelBtn.onclick = async () => {
+    cancelBtn.disabled = true;
+    cancelBtn.textContent = "Cancelling…";
+    try { await fetchJson("/api/admin/enrich/" + type + "/cancel", { method: "POST" }); } catch (e) {}
+  };
+  msg.appendChild(cancelBtn);
+}
+
+async function pollEnrichStatus() {
+  const type = enrichActiveType;
+  if (!type) return;
+  let status;
+  try {
+    status = await fetchJson("/api/admin/enrich/" + type + "/status");
+  } catch (e) {
+    enrichPollTimer = setTimeout(pollEnrichStatus, 1500);
+    return;
+  }
+  if (status.running) {
+    renderEnrichRunning(type, status);
+    enrichPollTimer = setTimeout(pollEnrichStatus, 1000);
+  } else {
+    const msg = $("enrichMsg");
+    msg.className = "msg ok";
+    msg.textContent = status.message || "Done.";
+    enrichActiveType = null;
+    enrichButtons().forEach((b) => b.disabled = false);
+  }
+}
+
+async function startEnrich(type, query) {
+  if (enrichActiveType) return; // a pass is already running -- its button is disabled too
+  const msg = $("enrichMsg");
+  msg.className = "msg";
+  msg.textContent = "Starting…";
+  const qs = query ? "?" + new URLSearchParams(query).toString() : "";
+  try {
+    await fetchJson("/api/admin/enrich/" + type + "/start" + qs, { method: "POST" });
+  } catch (e) {
+    msg.className = "msg err";
+    msg.textContent = "Failed to start: " + e.message;
+    return;
+  }
+  enrichActiveType = type;
+  enrichButtons().forEach((b) => b.disabled = true);
+  pollEnrichStatus();
+}
+
+$("enrichTechnicalBtn").onclick = () => startEnrich("technical");
+$("enrichTempoBtn").onclick = () => startEnrich("tempo");
+$("enrichDescriptiveBtn").onclick = () => startEnrich("descriptive-tags");
+$("enrichWordDensityBtn").onclick = () => {
+  const limit = parseInt($("wordDensityBatchSize").value, 10);
+  startEnrich("word-density", { limit: Number.isFinite(limit) && limit > 0 ? limit : 5 });
+};
+
+// Jumps straight to the SQL console with word-density results, since it's easy to miss that
+// this is just two more columns on the songs table rather than a table of its own.
+$("wordDensityViewBtn").onclick = () => {
+  $("sql").value = "SELECT title, artist, word_count, word_density_wpm FROM songs " +
+    "WHERE word_density_wpm IS NOT NULL ORDER BY word_density_wpm DESC";
+  $("runBtn").click();
+};
+
+// If a pass was already running (started earlier, or from the native Admin screen) before this
+// page loaded, resume showing and polling it instead of looking idle.
+(async () => {
+  for (const type of Object.keys(ENRICH_BUTTON_IDS)) {
+    try {
+      const status = await fetchJson("/api/admin/enrich/" + type + "/status");
+      if (status.running) {
+        enrichActiveType = type;
+        enrichButtons().forEach((b) => b.disabled = true);
+        pollEnrichStatus();
+        break;
+      }
+    } catch (e) {}
+  }
+})();
+
+let activeTable = null, tableOffset = 0;
+const TABLE_LIMIT = 100;
+
+$("tablesBtn").onclick = async () => {
+  const list = $("tablesList");
+  list.innerHTML = "Loading…";
+  try {
+    const j = await fetchJson("/api/tables");
+    list.innerHTML = "";
+    for (const t of j.tables) {
+      const b = document.createElement("button");
+      b.textContent = t.name + "  (" + (t.rows < 0 ? "?" : t.rows) + ")";
+      b.title = t.sql || "";
+      b.onclick = () => { activeTable = t.name; tableOffset = 0; markActive(list, b); loadTable(); };
+      list.appendChild(b);
+    }
+    if (!j.tables.length) list.textContent = "No tables.";
+  } catch (e) {
+    list.textContent = "Error: " + e.message;
+  }
+};
+
+function markActive(list, btn) {
+  for (const c of list.children) c.classList.toggle("active", c === btn);
+}
+
+async function loadTable() {
+  const view = $("tableView");
+  view.innerHTML = "Loading…";
+  try {
+    const j = await fetchJson("/api/table?name=" + encodeURIComponent(activeTable) +
+      "&limit=" + TABLE_LIMIT + "&offset=" + tableOffset);
+    renderGrid(view, j.columns, j.rows, j.truncated);
+    const pager = document.createElement("div");
+    pager.className = "pager";
+    const prev = document.createElement("button");
+    prev.textContent = "← Prev"; prev.className = "secondary"; prev.disabled = tableOffset === 0;
+    prev.onclick = () => { tableOffset = Math.max(0, tableOffset - TABLE_LIMIT); loadTable(); };
+    const next = document.createElement("button");
+    next.textContent = "Next →"; next.className = "secondary"; next.disabled = j.rows.length < TABLE_LIMIT;
+    next.onclick = () => { tableOffset += TABLE_LIMIT; loadTable(); };
+    pager.append(prev, " " + activeTable + " — rows " + tableOffset + "–" + (tableOffset + j.rows.length) + " ", next);
+    view.appendChild(pager);
+  } catch (e) {
+    view.innerHTML = '<p class="msg err">' + escapeHtml(e.message) + "</p>";
+  }
+}
+
+$("runBtn").onclick = async () => {
+  const sql = $("sql").value.trim();
+  const msg = $("sqlMsg"), view = $("sqlView");
+  msg.className = "msg"; msg.textContent = ""; view.innerHTML = "";
+  if (!sql) { msg.className = "msg err"; msg.textContent = "Enter a query."; return; }
+  try {
+    const j = await fetchJson("/api/query", { method: "POST", body: sql, headers: { "Content-Type": "text/plain" } });
+    if (j.columns) {
+      renderGrid(view, j.columns, j.rows, j.truncated);
+    } else {
+      msg.className = "msg ok";
+      msg.textContent = j.message || "Done.";
+    }
+  } catch (e) {
+    msg.className = "msg err";
+    msg.textContent = e.message;
+  }
+};
+
+$("sql").addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); $("runBtn").click(); }
+});
+
+loadBackupInfo();
+</script>
+</body>
+</html>

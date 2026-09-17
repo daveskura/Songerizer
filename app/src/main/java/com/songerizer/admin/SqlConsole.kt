@@ -22,8 +22,9 @@ sealed interface SqlOutcome {
 /**
  * Runs a single SQL statement against songs.db for the on-device Admin screen. SELECT / WITH /
  * PRAGMA / EXPLAIN come back as a result grid; anything else is executed and reported as a
- * message. Same read/write split as the adb-forwarded [AdminServer] /api/query endpoint --
- * this is just the in-process path so the phone can query without a computer attached.
+ * message. Same read/write split as the HTTP server's `/api/query` endpoint (see
+ * com.songerizer.server.routes.AdminRoutes) -- this is just the in-process path so the phone
+ * can query without a browser attached.
  */
 object SqlConsole {
     const val MAX_ROWS = 2000

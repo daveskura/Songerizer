@@ -7,6 +7,14 @@ import kotlinx.coroutines.withContext
 
 class SongRepository(private val localDatabase: LocalDatabase) {
 
+    /** Single song by id, or null -- used by the HTTP server's per-song routes (get/audio/delete/etc). */
+    suspend fun getById(id: Int): Song? = withContext(Dispatchers.IO) {
+        localDatabase.database.rawQuery(
+            "SELECT $SONG_COLUMNS FROM songs WHERE id = ? LIMIT 1",
+            arrayOf(id)
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.toSong() else null }
+    }
+
     suspend fun getAllSongs(szOrderBy: String): List<Song> = withContext(Dispatchers.IO) {
         val songs = mutableListOf<Song>()
         localDatabase.database.rawQuery(
@@ -103,6 +111,35 @@ class SongRepository(private val localDatabase: LocalDatabase) {
         songs
     }
 
+    /**
+     * Songs with no word_density_wpm yet -- lets AdminScreen's "Detect word density" pass skip
+     * songs it's already analyzed instead of re-running speech recognition on the whole library
+     * (each song is several SpeechRecognizer round-trips, slower even than tempo detection)
+     * every time it's re-run to pick up newly added songs. [limit], when given, caps how many
+     * songs come back -- a full library can be many hours of speech recognition, so the Admin UI
+     * lets this be run a handful of songs at a time instead of only all-or-nothing.
+     */
+    suspend fun getSongsNeedingWordDensity(limit: Int? = null): List<Song> = withContext(Dispatchers.IO) {
+        val songs = mutableListOf<Song>()
+        val sql = "SELECT $SONG_COLUMNS FROM songs WHERE word_density_wpm IS NULL ORDER BY title COLLATE NOCASE" +
+            if (limit != null) " LIMIT ?" else ""
+        val args = if (limit != null) arrayOf<Any>(limit) else null
+        localDatabase.database.rawQuery(sql, args).use { cursor ->
+            while (cursor.moveToNext()) {
+                songs.add(cursor.toSong())
+            }
+        }
+        songs
+    }
+
+    /** Cheap count for [getSongsNeedingWordDensity] -- lets a limited run report how many songs are left. */
+    suspend fun countSongsNeedingWordDensity(): Int = withContext(Dispatchers.IO) {
+        localDatabase.database.rawQuery(
+            "SELECT COUNT(*) FROM songs WHERE word_density_wpm IS NULL",
+            null
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+    }
+
     // Note: this UPDATE (like updateDescriptiveTags/markMetadataFetchAttempted below) fires
     // songs_fts's songs_au trigger even though title/artist/content aren't touched -- harmless,
     // just a redundant FTS re-sync (see batch_processing/setup_fts_search.py).
@@ -126,6 +163,14 @@ class SongRepository(private val localDatabase: LocalDatabase) {
         localDatabase.database.execSQL(
             "UPDATE songs SET tempo_bpm = ? WHERE id = ?",
             arrayOf(tempoBpm, songId)
+        )
+    }
+
+    /** Written by WordDensityDetector's on-device word-count estimate (see AdminScreen's "Detect word density" pass). */
+    suspend fun updateWordDensity(songId: Int, wordCount: Int?, wordsPerMinute: Double?) = withContext(Dispatchers.IO) {
+        localDatabase.database.execSQL(
+            "UPDATE songs SET word_count = ?, word_density_wpm = ? WHERE id = ?",
+            arrayOf(wordCount, wordsPerMinute, songId)
         )
     }
 
