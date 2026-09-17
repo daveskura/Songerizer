@@ -3,17 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Songerizer &mdash; Playlists</title>
+<title>The Music I Love &mdash; Playlists</title>
 <link rel="stylesheet" href="/style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ctext y='19' font-size='19'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E">
 </head>
 <body>
 <nav class="top">
-  <span class="brand">🎵 Songerizer</span>
-  <a href="/">🎵 Songs</a>
+  <span class="brand">🎵 The Music I Love</span>
+  <a href="/">📖 Songbook</a>
   <a href="/playlists.html" class="active">📂 Playlists</a>
+  <a href="/kasem.html">🎧 Kasem</a>
+  <a href="/rockyokie.html">📼 Rockyokie</a>
+  <a href="/recording-studio.html">🎙️ Studio</a>
   <a href="/fhz.html">〰️ FHz</a>
   <a href="/admin.html">🛠️ Admin</a>
+  <a href="/about.html">ℹ️ About</a>
 </nav>
 <div class="wrap">
   <div class="hero" style="background-image:url('/images/playlists.jpg')"></div>
@@ -30,10 +34,61 @@
   </section>
 
   <section>
-    <h2>New playlist</h2>
-    <div class="row" style="margin-bottom:8px">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">Explore</h2>
+      <button id="toggleExploreBtn" class="secondary">🔭 Open Explore</button>
+    </div>
+    <div id="exploreBody" style="display:none;margin-top:10px">
+      <div class="row" style="margin-bottom:8px">
+        <input type="text" id="explorePrompt" placeholder="Describe the songs — theme, mood, lyric… (optional)" style="flex:1;min-width:220px">
+        <button id="exploreSearchBtn">🔍 Search</button>
+      </div>
+      <div class="chip" id="toggleFiltersChip" style="margin-bottom:8px">▸ Filters</div>
+      <div id="exploreFilters" style="display:none;margin-bottom:8px">
+        <div id="genreChips" style="margin-bottom:6px"></div>
+        <div id="keyChips" style="margin-bottom:6px"></div>
+        <div class="row" style="margin-bottom:6px">
+          <input type="text" id="yearMin" placeholder="Year from" style="flex:1">
+          <input type="text" id="yearMax" placeholder="Year to" style="flex:1">
+        </div>
+        <div class="row" style="margin-bottom:6px">
+          <input type="text" id="minMin" placeholder="Min length (min)" style="flex:1">
+          <input type="text" id="minMax" placeholder="Max length (min)" style="flex:1">
+        </div>
+        <input type="text" id="rankMin" placeholder="Min rank (1–10)" style="width:100%;margin-bottom:6px">
+        <span class="chip" id="clearFiltersChip">Clear filters</span>
+      </div>
+      <div class="msg err" id="exploreMsg"></div>
+      <div class="row" style="justify-content:space-between;margin:6px 0">
+        <span id="selectedCount" class="sub" style="margin:0">Selected (0)</span>
+        <span id="coherenceLabel" class="sub" style="margin:0"></span>
+        <span class="chip" id="selectAllChip" style="display:none">Select all</span>
+      </div>
+      <ul class="song-list" id="exploreResults" style="max-height:40vh;overflow:auto"></ul>
+      <input type="text" id="explorePlaylistName" placeholder="Playlist name (to save the selected songs)" style="width:100%;margin:8px 0">
+      <div class="row">
+        <button id="moreLikeBtn" class="secondary">✨ More like selected</button>
+        <button id="rankByFitBtn" class="secondary">🎯 Rank by fit</button>
+        <button id="saveExploreBtn">💾 Save as playlist</button>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <h2 id="pickerTitle" style="margin:0">New playlist</h2>
+      <div class="row">
+        <span class="sub" id="reembedMsg" style="margin:0"></span>
+        <button id="reembedBtn" class="secondary">Rebuild search index</button>
+      </div>
+    </div>
+    <div class="row" style="margin-bottom:8px" id="pickerNameRow">
       <input type="text" id="newName" placeholder="Playlist name" style="flex:1;min-width:200px">
       <button id="createBtn">Create from checked songs</button>
+    </div>
+    <div class="row" style="margin-bottom:8px;display:none" id="pickerEditRow">
+      <button id="saveMembershipBtn">Save songs</button>
+      <button id="cancelMembershipBtn" class="secondary">Cancel</button>
     </div>
     <div class="msg" id="createMsg"></div>
     <input type="search" id="songFilter" placeholder="Filter songs…" style="width:100%;margin-bottom:8px">
@@ -56,6 +111,7 @@ let playlists = [];
 let allSongsCache = [];
 let selectedPlaylist = null;
 let checkedIds = new Set();
+let editingPlaylistId = null;
 
 function play(song) {
   const audio = $("audio");
@@ -87,10 +143,12 @@ async function selectPlaylist(id) {
   const result = await fetchJson("/api/playlists/" + id + "/songs");
   renderPlaylistSongs(result.songs);
   $("playlistActions").innerHTML = selectedPlaylist.isDynamic ? "" : `
+    <button id="editSongsBtn" class="secondary">Edit songs</button>
     <button id="renameBtn" class="secondary">Rename</button>
     <button id="deleteBtn" class="danger">Delete</button>
   `;
   if (!selectedPlaylist.isDynamic) {
+    $("editSongsBtn").onclick = () => startEditMembership(selectedPlaylist, result.songs);
     $("renameBtn").onclick = async () => {
       const name = prompt("New name", selectedPlaylist.name);
       if (!name) return;
@@ -109,6 +167,47 @@ async function selectPlaylist(id) {
     };
   }
 }
+
+function startEditMembership(playlist, songs) {
+  editingPlaylistId = playlist.id;
+  checkedIds = new Set(songs.map((s) => s.id));
+  $("pickerTitle").textContent = "Editing songs for “" + playlist.name + "”";
+  $("pickerNameRow").style.display = "none";
+  $("pickerEditRow").style.display = "flex";
+  $("createMsg").textContent = "";
+  renderAllSongs($("songFilter").value);
+  $("allSongs").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function cancelEditMembership() {
+  editingPlaylistId = null;
+  checkedIds = new Set();
+  $("pickerTitle").textContent = "New playlist";
+  $("pickerNameRow").style.display = "flex";
+  $("pickerEditRow").style.display = "none";
+  $("createMsg").textContent = "";
+  renderAllSongs($("songFilter").value);
+}
+$("cancelMembershipBtn").onclick = cancelEditMembership;
+
+$("saveMembershipBtn").onclick = async () => {
+  const msg = $("createMsg");
+  try {
+    await fetchJson("/api/playlists/" + editingPlaylistId, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ songIds: [...checkedIds] })
+    });
+    msg.className = "msg ok";
+    msg.textContent = "Saved " + checkedIds.size + " song(s).";
+    const id = editingPlaylistId;
+    cancelEditMembership();
+    await loadPlaylists();
+    selectPlaylist(id);
+  } catch (e) {
+    msg.className = "msg err";
+    msg.textContent = "Failed: " + e.message;
+  }
+};
 
 function renderPlaylistSongs(songs) {
   $("playlistSongs").innerHTML = songs.map((s) => `
@@ -172,11 +271,240 @@ async function loadPlaylists() {
   renderPlaylists();
 }
 
+// ---- Explore (Einstein) ----
+let exploreSelected = new Map();
+let exploreResultsData = [];
+let showingFitRanking = false;
+let selectedGenres = new Set();
+let selectedKeys = new Set();
+let allGenres = [];
+let allKeys = [];
+
+$("toggleExploreBtn").onclick = () => {
+  const open = $("exploreBody").style.display !== "none";
+  $("exploreBody").style.display = open ? "none" : "block";
+  $("toggleExploreBtn").textContent = open ? "🔭 Open Explore" : "🔭 Close Explore";
+};
+
+$("toggleFiltersChip").onclick = () => {
+  const open = $("exploreFilters").style.display !== "none";
+  $("exploreFilters").style.display = open ? "none" : "block";
+  $("toggleFiltersChip").textContent = (open ? "▸" : "▾") + " Filters";
+};
+
+async function loadFacets() {
+  const facets = await fetchJson("/api/facets");
+  allGenres = facets.genres;
+  allKeys = facets.keys;
+  renderChips("genreChips", allGenres, selectedGenres);
+  renderChips("keyChips", allKeys, selectedKeys);
+}
+
+function renderChips(containerId, values, selectedSet) {
+  $(containerId).innerHTML = values.map((v) => `
+    <span class="chip ${selectedSet.has(v) ? "on" : ""}" data-v="${escapeHtml(v)}">${escapeHtml(v)}</span>
+  `).join("");
+  [...$(containerId).querySelectorAll(".chip")].forEach((chip) => {
+    chip.onclick = () => {
+      const v = chip.dataset.v;
+      if (selectedSet.has(v)) selectedSet.delete(v); else selectedSet.add(v);
+      renderChips(containerId, values, selectedSet);
+    };
+  });
+}
+
+$("clearFiltersChip").onclick = () => {
+  selectedGenres = new Set();
+  selectedKeys = new Set();
+  $("yearMin").value = ""; $("yearMax").value = "";
+  $("minMin").value = ""; $("minMax").value = "";
+  $("rankMin").value = "";
+  renderChips("genreChips", allGenres, selectedGenres);
+  renderChips("keyChips", allKeys, selectedKeys);
+};
+
+function filterParams() {
+  const params = new URLSearchParams();
+  if (selectedGenres.size) params.set("genre", [...selectedGenres].join(","));
+  if (selectedKeys.size) params.set("key", [...selectedKeys].join(","));
+  if ($("yearMin").value) params.set("yearMin", $("yearMin").value);
+  if ($("yearMax").value) params.set("yearMax", $("yearMax").value);
+  if ($("minMin").value) params.set("durationMinMs", Math.round(parseFloat($("minMin").value) * 60000));
+  if ($("minMax").value) params.set("durationMaxMs", Math.round(parseFloat($("minMax").value) * 60000));
+  if ($("rankMin").value) params.set("rankMin", $("rankMin").value);
+  return params;
+}
+
+function filterBody() {
+  const body = {};
+  if (selectedGenres.size) body.genre = [...selectedGenres].join(",");
+  if (selectedKeys.size) body.key = [...selectedKeys].join(",");
+  if ($("yearMin").value) body.yearMin = parseInt($("yearMin").value, 10);
+  if ($("yearMax").value) body.yearMax = parseInt($("yearMax").value, 10);
+  if ($("minMin").value) body.durationMinMs = Math.round(parseFloat($("minMin").value) * 60000);
+  if ($("minMax").value) body.durationMaxMs = Math.round(parseFloat($("minMax").value) * 60000);
+  if ($("rankMin").value) body.rankMin = parseInt($("rankMin").value, 10);
+  return body;
+}
+
+function toggleExploreSelect(song) {
+  if (exploreSelected.has(song.id)) exploreSelected.delete(song.id); else exploreSelected.set(song.id, song);
+  renderExplore();
+}
+
+async function runExploreSearch() {
+  $("exploreMsg").textContent = "";
+  showingFitRanking = false;
+  lastCoherence = null;
+  try {
+    const q = $("explorePrompt").value.trim();
+    const params = filterParams();
+    if (q) params.set("q", q);
+    params.set("limit", "50");
+    const result = await fetchJson("/api/search?" + params.toString());
+    exploreResultsData = result.results;
+    if (exploreResultsData.length === 0) $("exploreMsg").textContent = "No songs match those filters.";
+  } catch (e) {
+    $("exploreMsg").textContent = "Search failed: " + e.message;
+  }
+  renderExplore();
+}
+$("exploreSearchBtn").onclick = runExploreSearch;
+$("explorePrompt").addEventListener("keydown", (e) => { if (e.key === "Enter") runExploreSearch(); });
+
+async function moreLikeSelected(seedIds) {
+  if (seedIds.length === 0) return;
+  $("exploreMsg").textContent = "";
+  showingFitRanking = false;
+  try {
+    const result = await fetchJson("/api/search/more", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(Object.assign({ songIds: seedIds, limit: 50 }, filterBody()))
+    });
+    exploreResultsData = result.results;
+    if (exploreResultsData.length === 0) $("exploreMsg").textContent = "Nothing similar found — are these songs embedded? Try Rebuild search index.";
+  } catch (e) {
+    $("exploreMsg").textContent = "Search failed: " + e.message;
+  }
+  renderExplore();
+}
+$("moreLikeBtn").onclick = () => moreLikeSelected([...exploreSelected.keys()]);
+
+let lastCoherence = null;
+async function rankByFit() {
+  const ids = [...exploreSelected.keys()];
+  if (ids.length < 2) return;
+  $("exploreMsg").textContent = "";
+  try {
+    const result = await fetchJson("/api/search/rank-by-fit", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ songIds: ids })
+    });
+    exploreResultsData = result.results;
+    lastCoherence = typeof result.coherence === "number" ? result.coherence : null;
+    showingFitRanking = true;
+    if (exploreResultsData.length === 0) $("exploreMsg").textContent = "None of the selected songs are embedded yet.";
+  } catch (e) {
+    $("exploreMsg").textContent = "Couldn't rank: " + e.message;
+  }
+  renderExplore();
+}
+$("rankByFitBtn").onclick = rankByFit;
+
+function renderExplore() {
+  const visible = showingFitRanking
+    ? exploreResultsData
+    : exploreResultsData.filter((m) => !exploreSelected.has(m.song.id));
+
+  $("selectedCount").textContent = "Selected (" + exploreSelected.size + ")";
+  $("coherenceLabel").textContent = (showingFitRanking && lastCoherence != null) ? `Coherence ${Math.round(lastCoherence * 100)}%` : "";
+  $("selectAllChip").style.display = visible.some((m) => !exploreSelected.has(m.song.id)) ? "inline-block" : "none";
+
+  const rows = [];
+  if (!showingFitRanking && exploreSelected.size > 0) {
+    [...exploreSelected.values()].sort((a, b) => a.title.localeCompare(b.title)).forEach((song) => {
+      rows.push(exploreRowHtml(song, true, null));
+    });
+  }
+  visible.forEach((m) => {
+    rows.push(exploreRowHtml(m.song, exploreSelected.has(m.song.id), showingFitRanking ? `fit ${Math.round((1 - m.distance) * 100)}%` : null));
+  });
+  $("exploreResults").innerHTML = rows.join("") || "<li class='sub' style='cursor:default'>No results yet — try Search.</li>";
+
+  [...$("exploreResults").querySelectorAll("li[data-id]")].forEach((li) => {
+    const id = parseInt(li.dataset.id, 10);
+    const song = exploreSelected.get(id) || exploreResultsData.find((m) => m.song.id === id)?.song;
+    li.querySelector(".xToggle").onclick = (e) => { e.stopPropagation(); if (song) toggleExploreSelect(song); };
+    li.querySelector(".xMore").onclick = (e) => { e.stopPropagation(); moreLikeSelected([id]); };
+  });
+}
+
+function exploreRowHtml(song, checked, trailing) {
+  return `
+    <li data-id="${song.id}" style="align-items:center">
+      <span class="row" style="gap:8px;flex:1;min-width:0">
+        <input type="checkbox" class="xToggle" ${checked ? "checked" : ""}>
+        <span style="min-width:0">
+          <div class="title">${escapeHtml(song.title)}</div>
+          <div class="artist">${escapeHtml([song.artist, song.genre].filter(Boolean).join(" · "))}</div>
+        </span>
+      </span>
+      <span class="meta row" style="gap:8px">
+        ${trailing ? `<span>${escapeHtml(trailing)}</span>` : ""}
+        <span class="chip xMore" style="margin:0">More like this</span>
+      </span>
+    </li>
+  `;
+}
+$("selectAllChip").onclick = () => {
+  const visible = showingFitRanking ? exploreResultsData : exploreResultsData.filter((m) => !exploreSelected.has(m.song.id));
+  visible.forEach((m) => exploreSelected.set(m.song.id, m.song));
+  renderExplore();
+};
+
+$("saveExploreBtn").onclick = async () => {
+  const name = $("explorePlaylistName").value.trim();
+  const msg = $("exploreMsg");
+  if (!name || exploreSelected.size === 0) { msg.textContent = "Enter a name and select at least one song."; return; }
+  try {
+    await fetchJson("/api/playlists", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, songIds: [...exploreSelected.keys()] })
+    });
+    msg.textContent = `Saved playlist "${name}" (${exploreSelected.size} songs).`;
+    $("explorePlaylistName").value = "";
+    await loadPlaylists();
+  } catch (e) {
+    msg.textContent = "Save failed: " + e.message;
+  }
+};
+
+let reembedTimer = null;
+async function pollReembed() {
+  const status = await fetchJson("/api/songs/reembed/status");
+  const msg = $("reembedMsg");
+  if (status.running) {
+    msg.textContent = status.total ? `Rebuilding… ${status.done}/${status.total}` : "Rebuilding…";
+    $("reembedBtn").disabled = true;
+    reembedTimer = setTimeout(pollReembed, 800);
+  } else {
+    msg.textContent = status.message || "";
+    $("reembedBtn").disabled = false;
+    clearTimeout(reembedTimer);
+  }
+}
+$("reembedBtn").onclick = async () => {
+  await fetchJson("/api/songs/reembed/start", { method: "POST" });
+  pollReembed();
+};
+
 (async () => {
   await loadPlaylists();
   const songsResult = await fetchJson("/api/songs");
   allSongsCache = songsResult.songs;
   renderAllSongs("");
+  pollReembed();
+  loadFacets().catch(() => {});
 })().catch((e) => { $("detailTitle").textContent = "Error: " + e.message; });
 </script>
 </body>

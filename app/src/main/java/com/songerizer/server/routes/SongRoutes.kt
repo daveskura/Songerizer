@@ -1,6 +1,7 @@
 package com.songerizer.server.routes
 
 import android.content.Context
+import com.songerizer.admin.EnrichmentJobs
 import com.songerizer.data.local.findAudioFile
 import com.songerizer.data.local.findGuitarAudioFile
 import com.songerizer.data.repository.EinsteinRepository
@@ -119,4 +120,56 @@ class SongRoutes(
 
     private fun splitSet(raw: String?): Set<String> =
         raw?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
+
+    /**
+     * Re-embeds every song into song_vectors -- the web equivalent of PlaylistManagerScreen's
+     * "Rebuild search index" button. Runs as an [EnrichmentJobs] job (same infra as the Admin
+     * screen's metadata passes) since a full library can take a while and shouldn't hold open a
+     * single blocking HTTP request.
+     */
+    fun reembedAllStart(): JSONObject {
+        EnrichmentJobs.start(REEMBED_JOB_KEY) { onProgress, shouldStop ->
+            val songs = songRepository.getAllSongs("title COLLATE NOCASE")
+            var processed = 0
+            for (song in songs) {
+                if (shouldStop()) break
+                val embedding = miniLmEmbedder().embedSong(
+                    title = song.title,
+                    artist = song.artist,
+                    songKey = song.songKey,
+                    capo = song.capo,
+                    content = song.content,
+                    genre = song.genre,
+                    album = song.album,
+                    year = song.year,
+                    composer = song.composer,
+                    albumArtist = song.albumArtist,
+                    durationMs = song.durationMs
+                )
+                einsteinRepository.upsertEmbedding(song.id, embedding)
+                processed++
+                onProgress(processed, songs.size)
+            }
+            "Rebuilt search index for $processed song(s)."
+        }
+        return JSONObject().put("ok", true)
+    }
+
+    fun reembedAllStatus(): JSONObject {
+        val status = EnrichmentJobs.status(REEMBED_JOB_KEY)
+        return JSONObject()
+            .put("running", status.running)
+            .put("done", status.done)
+            .put("total", status.total)
+            .put("message", status.message)
+    }
+
+    fun reembedAllCancel(): JSONObject {
+        EnrichmentJobs.cancel(REEMBED_JOB_KEY)
+        return JSONObject().put("ok", true)
+    }
+
+    companion object {
+        private const val REEMBED_JOB_KEY = "reembed-songs"
+    }
 }

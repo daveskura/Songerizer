@@ -114,7 +114,7 @@ object WordDensityDetector {
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED ->
             "needs microphone permission -- open a screen that records audio (e.g. Recording " +
-                "Studio) once to grant it, or enable it in Android Settings > Apps > Songerizer > Permissions"
+                "Studio) once to grant it, or enable it in Android Settings > Apps > The Music I Love > Permissions"
         !SpeechRecognizer.isRecognitionAvailable(context) ->
             "no speech recognition service available on this device"
         else -> null

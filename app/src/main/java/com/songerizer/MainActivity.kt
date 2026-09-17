@@ -183,7 +183,7 @@ private enum class MenuOption(
     @DrawableRes val iconRes: Int? = null,
     val visible: Boolean = true
 ) {
-    SIMON("Simon", R.drawable.menu_simon),
+    SIMON("Songbook", R.drawable.menu_simon),
     DYLAN("Dylan", R.drawable.menu_dylan),
     KASEM("Kasem", R.drawable.menu_kasem),
     ROCKYOKIE("Rockyokie", R.drawable.menu_rockyokie),
@@ -292,7 +292,7 @@ fun SongerizerApp(
 private fun MainMenuScreen(onSelect: (MenuOption) -> Unit, modifier: Modifier = Modifier) {
     Column(modifier = modifier.fillMaxHeight().padding(16.dp)) {
         Text(
-            text = "Songerizer",
+            text = "The Music I Love",
             fontSize = 28.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(bottom = 16.dp)
@@ -369,8 +369,8 @@ private data class AboutEntry(val name: String, val description: String)
 
 private val ABOUT_ENTRIES = listOf(
     AboutEntry(
-        "Simon",
-        "Simon is the “serious about the catalog” one—every song lives here with " +
+        "Songbook",
+        "Songbook is the “serious about the catalog” one—every song lives here with " +
             "scrollable lyrics and chords, plus the option to play MP3s if you want the audio " +
             "version of “I swear I knew this already.”"
     ),
@@ -2792,7 +2792,7 @@ private fun DylanScreen(
     }
 }
 
-private suspend fun fetchLyricsAndChordsFromClaude(title: String, artist: String): Result<String> {
+internal suspend fun fetchLyricsAndChordsFromClaude(title: String, artist: String): Result<String> {
     val prompt = buildString {
         append("Give me the full lyrics and guitar chords for the song \"")
         append(title)
@@ -3504,7 +3504,7 @@ private fun findPeakAmplitude(input: File): Int {
 }
 
 /** Gain that scales [input]'s loudest instant up to TARGET_PEAK_FRACTION of full scale. */
-private fun computeNormalizingGain(input: File): Float {
+internal fun computeNormalizingGain(input: File): Float {
     val peak = findPeakAmplitude(input)
     if (peak <= 0) return MAX_GAIN_BOOST
     val target = Short.MAX_VALUE * TARGET_PEAK_FRACTION
@@ -3515,7 +3515,7 @@ private fun computeNormalizingGain(input: File): Float {
  * Decodes [input] (an AAC/m4a file), multiplies every PCM sample by [gain] (clamped to avoid
  * wraparound), and re-encodes the result to [output] as AAC/m4a.
  */
-private fun boostAudioGain(input: File, output: File, gain: Float) {
+internal fun boostAudioGain(input: File, output: File, gain: Float) {
     val extractor = MediaExtractor()
     extractor.setDataSource(input.absolutePath)
 

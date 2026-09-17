@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.songerizer.BuildConfig
 import com.songerizer.admin.BackupManager
 import com.songerizer.data.local.LocalDatabase
 import com.songerizer.data.repository.EinsteinRepository
@@ -12,10 +13,13 @@ import com.songerizer.data.repository.SavedFrequencyRepository
 import com.songerizer.data.repository.SongRepository
 import com.songerizer.ml.MiniLmEmbedder
 import com.songerizer.server.routes.AdminRoutes
+import com.songerizer.server.routes.ClaudeRoutes
 import com.songerizer.server.routes.FrequencyRoutes
 import com.songerizer.server.routes.PlaylistRoutes
+import com.songerizer.server.routes.RecordingRoutes
 import com.songerizer.server.routes.SearchRoutes
 import com.songerizer.server.routes.SongRoutes
+import com.songerizer.server.routes.YouTubeRoutes
 import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -62,9 +66,12 @@ class SongerizerServer(
     private val backupManager = BackupManager(context, localDatabase)
     private val songRoutes = SongRoutes(songRepository, einsteinRepository, miniLmEmbedder)
     private val playlistRoutes = PlaylistRoutes(context, playlistRepository, songRepository)
-    private val searchRoutes = SearchRoutes(einsteinRepository, miniLmEmbedder)
+    private val searchRoutes = SearchRoutes(songRepository, einsteinRepository, miniLmEmbedder)
     private val frequencyRoutes = FrequencyRoutes(savedFrequencyRepository)
     private val adminRoutes = AdminRoutes(context, localDatabase, songRepository)
+    private val youTubeRoutes = YouTubeRoutes(context, songRepository, einsteinRepository, miniLmEmbedder)
+    private val claudeRoutes = ClaudeRoutes()
+    private val recordingRoutes = RecordingRoutes(context, songRepository)
 
     fun start() {
         if (isAlive) return
@@ -146,6 +153,10 @@ class SongerizerServer(
         if (method == "GET" && path == "/playlists.html") return serveAsset(output, "web/playlists.html")
         if (method == "GET" && path == "/fhz.html") return serveAsset(output, "web/fhz.html")
         if (method == "GET" && path == "/admin.html") return serveAsset(output, "web/admin.html")
+        if (method == "GET" && path == "/about.html") return serveAsset(output, "web/about.html")
+        if (method == "GET" && path == "/kasem.html") return serveAsset(output, "web/kasem.html")
+        if (method == "GET" && path == "/rockyokie.html") return serveAsset(output, "web/rockyokie.html")
+        if (method == "GET" && path == "/recording-studio.html") return serveAsset(output, "web/recording-studio.html")
         if (method == "GET" && path == "/app.js") return serveAsset(output, "web/app.js", "application/javascript; charset=utf-8")
         if (method == "GET" && path == "/style.css") return serveAsset(output, "web/style.css", "text/css; charset=utf-8")
         HERO_IMAGE_REGEX.matchEntire(path)?.let { m ->
@@ -178,6 +189,53 @@ class SongerizerServer(
         }
         if (method == "GET" && path == "/api/songs") return writeJson(output, 200, songRoutes.list(req.query))
         if (method == "POST" && path == "/api/songs") return writeJson(output, 200, songRoutes.upsert(bodyJson(req, input, output)))
+        REEMBED_ROUTE_REGEX.matchEntire(path)?.let { m ->
+            when (m.groupValues[1]) {
+                "start" -> if (method == "POST") return writeJson(output, 200, songRoutes.reembedAllStart())
+                "status" -> if (method == "GET") return writeJson(output, 200, songRoutes.reembedAllStatus())
+                "cancel" -> if (method == "POST") return writeJson(output, 200, songRoutes.reembedAllCancel())
+            }
+        }
+        SONG_FETCH_AUDIO_REGEX.matchEntire(path)?.let { m ->
+            if (method == "POST") return writeJson(output, 200, youTubeRoutes.fetchAudioForSong(m.groupValues[1].toInt()))
+        }
+
+        // Recording Studio: take slots + guitar backing track
+        RECORDING_SLOT_REGEX.matchEntire(path)?.let { m ->
+            val id = m.groupValues[1].toInt()
+            val slot = m.groupValues[2].toInt()
+            if (method == "GET") {
+                val file = recordingRoutes.slotFile(id, slot)
+                return if (file == null) writeText(output, 404, "no recording in that slot")
+                else serveFileWithRange(output, file, contentTypeFor(file.name), req.headers["range"])
+            }
+            if (method == "POST") {
+                val upload = File(context.cacheDir, "recording-upload-$id-$slot.tmp")
+                return try {
+                    drainBodyToFile(req, input, output, upload)
+                    writeJson(output, 200, recordingRoutes.saveSlot(id, slot, upload))
+                } catch (e: Exception) {
+                    upload.delete()
+                    writeJson(output, 400, JSONObject().put("ok", false).put("message", e.message ?: "upload failed"))
+                }
+            }
+        }
+        RECORDINGS_REGEX.matchEntire(path)?.let { m ->
+            if (method == "GET") return writeJson(output, 200, recordingRoutes.slotsStatus(m.groupValues[1].toInt()))
+        }
+        GUITAR_TRACK_UPLOAD_REGEX.matchEntire(path)?.let { m ->
+            val id = m.groupValues[1].toInt()
+            if (method == "POST") {
+                val upload = File(context.cacheDir, "guitar-track-upload-$id.tmp")
+                return try {
+                    drainBodyToFile(req, input, output, upload)
+                    writeJson(output, 200, recordingRoutes.saveGuitarTrack(id, upload))
+                } catch (e: Exception) {
+                    upload.delete()
+                    writeJson(output, 400, JSONObject().put("ok", false).put("message", e.message ?: "upload failed"))
+                }
+            }
+        }
 
         // Playlists
         PLAYLIST_SONGS_REGEX.matchEntire(path)?.let { m ->
@@ -191,8 +249,26 @@ class SongerizerServer(
         if (method == "GET" && path == "/api/playlists") return writeJson(output, 200, playlistRoutes.list())
         if (method == "POST" && path == "/api/playlists") return writeJson(output, 200, playlistRoutes.create(bodyJson(req, input, output)))
 
-        // Search
+        // Search (Einstein Explore)
         if (method == "GET" && path == "/api/search") return writeJson(output, 200, searchRoutes.search(req.query))
+        if (method == "GET" && path == "/api/facets") return writeJson(output, 200, searchRoutes.facets())
+        if (method == "POST" && path == "/api/search/more") return writeJson(output, 200, searchRoutes.more(bodyJson(req, input, output)))
+        if (method == "POST" && path == "/api/search/rank-by-fit") return writeJson(output, 200, searchRoutes.rankByFit(bodyJson(req, input, output)))
+
+        // YouTube (Rockyokie search-and-save, Kasem's fallback download above)
+        if (method == "GET" && path == "/api/youtube/search") return writeJson(output, 200, youTubeRoutes.search(req.query))
+        if (method == "POST" && path == "/api/youtube/save") return writeJson(output, 200, youTubeRoutes.save(bodyJson(req, input, output)))
+
+        // Claude (Dylan/Rockyokie "Ask Claude for lyrics & chords")
+        if (method == "POST" && path == "/api/claude/lyrics") return writeJson(output, 200, claudeRoutes.lyrics(bodyJson(req, input, output)))
+
+        // About
+        if (method == "GET" && path == "/api/about") {
+            return writeJson(
+                output, 200,
+                JSONObject().put("versionName", BuildConfig.VERSION_NAME).put("buildDate", BuildConfig.BUILD_DATE)
+            )
+        }
 
         // Saved frequencies (FHz)
         FREQUENCY_ID_REGEX.matchEntire(path)?.let { m ->
@@ -551,5 +627,10 @@ class SongerizerServer(
         private val FREQUENCY_ID_REGEX = Regex("^/api/frequencies/(\\d+)$")
         private val HERO_IMAGE_REGEX = Regex("^/images/(songs|playlists|fhz)\\.jpg$")
         private val ENRICH_ROUTE_REGEX = Regex("^/api/admin/enrich/([a-z-]+)/(start|status|cancel)$")
+        private val REEMBED_ROUTE_REGEX = Regex("^/api/songs/reembed/(start|status|cancel)$")
+        private val SONG_FETCH_AUDIO_REGEX = Regex("^/api/songs/(\\d+)/fetch-audio$")
+        private val RECORDINGS_REGEX = Regex("^/api/songs/(\\d+)/recordings$")
+        private val RECORDING_SLOT_REGEX = Regex("^/api/songs/(\\d+)/recordings/(\\d+)$")
+        private val GUITAR_TRACK_UPLOAD_REGEX = Regex("^/api/songs/(\\d+)/guitar-track$")
     }
 }

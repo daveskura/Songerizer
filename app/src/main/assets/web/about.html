@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Music I Love &mdash; About</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ctext y='19' font-size='19'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+<nav class="top">
+  <span class="brand">🎵 The Music I Love</span>
+  <a href="/">📖 Songbook</a>
+  <a href="/playlists.html">📂 Playlists</a>
+  <a href="/kasem.html">🎧 Kasem</a>
+  <a href="/rockyokie.html">📼 Rockyokie</a>
+  <a href="/recording-studio.html">🎙️ Studio</a>
+  <a href="/fhz.html">〰️ FHz</a>
+  <a href="/admin.html">🛠️ Admin</a>
+  <a href="/about.html" class="active">ℹ️ About</a>
+</nav>
+<div class="wrap">
+  <section>
+    <h1 style="margin-bottom:2px">About</h1>
+    <div class="sub" id="version">Loading version…</div>
+
+    <div id="entries"></div>
+  </section>
+</div>
+
+<script src="/app.js"></script>
+<script>
+const ENTRIES = [
+  {
+    name: "Songbook",
+    description: "Songbook is the “serious about the catalog” one—every song lives here with " +
+      "scrollable lyrics and chords, plus the option to play MP3s if you want the audio " +
+      "version of “I swear I knew this already.”"
+  },
+  {
+    name: "Dylan",
+    description: "Dylan is for the “what if I just wrote one line?” moments. It’s where new " +
+      "song ideas go to be captured—lyrics and chords, no judgment, and definitely no " +
+      "pressure to become a hit."
+  },
+  {
+    name: "Einstein",
+    description: "Einstein is the “let’s pretend we’re organizing the universe” section. " +
+      "It builds sets of songs that belong together for… any reason. Sometimes it’s " +
+      "theme. Sometimes it’s vibes. Sometimes it’s because your brain said, “These " +
+      "should meet.”"
+  },
+  {
+    name: "Recording Studio",
+    description: "Recording Studio is the “I can do it myself” room. Record simple audio, save it " +
+      "as an MP3, and carry your musical brainwaves around like you’re in a documentary."
+  },
+  {
+    name: "Kasem",
+    description: "Kasem is the “content from the internet, but make it usable” wizard. Search on " +
+      "YouTube by artist, title, partial lyrics, and more—then convert to MP3 so it can " +
+      "live on your mobile device where it belongs."
+  },
+  {
+    name: "FHz",
+    description: "FHz plays a plain sine-wave tone at any frequency you type in, fractions of a Hz " +
+      "included. Test one on demand, or queue up several and let it step through them " +
+      "on a timer while you listen."
+  }
+];
+
+$("entries").innerHTML = ENTRIES.map((e) => `
+  <div style="margin-bottom:18px">
+    <div style="font-size:18px;font-weight:700;margin-bottom:4px">${escapeHtml(e.name)}</div>
+    <div>${escapeHtml(e.description)}</div>
+  </div>
+`).join("");
+
+fetchJson("/api/about")
+  .then((info) => { $("version").textContent = `Version ${info.versionName} (built ${info.buildDate})`; })
+  .catch(() => { $("version").textContent = ""; });
+</script>
+</body>
+</html>

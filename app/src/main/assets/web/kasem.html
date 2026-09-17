@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Music I Love &mdash; Kasem</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ctext y='19' font-size='19'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+<nav class="top">
+  <span class="brand">🎵 The Music I Love</span>
+  <a href="/">📖 Songbook</a>
+  <a href="/playlists.html">📂 Playlists</a>
+  <a href="/kasem.html" class="active">🎧 Kasem</a>
+  <a href="/rockyokie.html">📼 Rockyokie</a>
+  <a href="/recording-studio.html">🎙️ Studio</a>
+  <a href="/fhz.html">〰️ FHz</a>
+  <a href="/admin.html">🛠️ Admin</a>
+  <a href="/about.html">ℹ️ About</a>
+</nav>
+<div class="wrap">
+  <section id="pickerSection">
+    <h1 style="margin-bottom:2px">Kasem — DJ</h1>
+    <div class="sub">Pick a playlist to play.</div>
+    <label class="row" style="gap:6px;margin-bottom:12px">
+      <input type="checkbox" id="shuffle" checked> Shuffle
+    </label>
+    <ul class="song-list" id="playlistPicker"></ul>
+  </section>
+
+  <section id="playerSection" style="display:none">
+    <div class="row" style="justify-content:space-between">
+      <h1 style="margin:0" id="djHeader">DJ Playlist</h1>
+      <button id="backToPlaylistsBtn" class="secondary">Back to playlists</button>
+    </div>
+    <div class="sub" style="margin:8px 0 4px">Now Playing</div>
+    <div id="nowPlayingTitle" style="font-size:20px;font-weight:700;margin-bottom:2px">—</div>
+    <div id="nowPlayingArtist" class="sub" style="margin-bottom:12px"></div>
+    <div class="row" style="margin-bottom:12px">
+      <button id="prevBtn" class="secondary">⏮ Prev</button>
+      <button id="playPauseBtn">▶ Play</button>
+      <button id="nextBtn" class="secondary">⏭ Next</button>
+      <button id="stopBtn" class="danger">■ Stop</button>
+    </div>
+    <div class="msg err" id="djMsg" style="margin-bottom:8px"></div>
+    <ul class="song-list" id="queueList" style="max-height:50vh;overflow:auto"></ul>
+  </section>
+</div>
+
+<script src="/app.js"></script>
+<script>
+let audio = new Audio();
+let playlists = [];
+let queue = [];
+let queueIndex = 0;
+let guitarTrackIds = new Set();
+let currentPlaylistName = "";
+let consecutiveFailures = 0;
+let isLoadingTrack = false;
+
+async function loadPlaylists() {
+  const result = await fetchJson("/api/playlists");
+  playlists = result.playlists;
+  $("playlistPicker").innerHTML = playlists.map((p) => `
+    <li data-id="${p.id}">
+      <span><div class="title">${escapeHtml(p.name)}</div></span>
+      <span class="meta">${p.songCount} song(s)</span>
+    </li>
+  `).join("") || "<li class='sub' style='cursor:default'>No playlists yet.</li>";
+  [...$("playlistPicker").children].forEach((li) => {
+    const id = parseInt(li.dataset.id, 10);
+    if (!isNaN(id)) li.onclick = () => startDj(playlists.find((p) => p.id === id));
+  });
+}
+
+async function startDj(playlist) {
+  const result = await fetchJson("/api/playlists/" + playlist.id + "/songs");
+  if (result.songs.length === 0) { alert("That playlist has no songs."); return; }
+  queue = $("shuffle").checked ? shuffleArray(result.songs.slice()) : result.songs.slice();
+  queueIndex = 0;
+  guitarTrackIds = playlist.id === -1 ? new Set(queue.map((s) => s.id)) : new Set();
+  currentPlaylistName = playlist.name;
+  consecutiveFailures = 0;
+  $("pickerSection").style.display = "none";
+  $("playerSection").style.display = "block";
+  $("djHeader").textContent = "DJ Playlist: " + currentPlaylistName;
+  renderQueue();
+  playCurrent();
+}
+
+function shuffleArray(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function renderQueue() {
+  $("queueList").innerHTML = queue.map((s, i) => `
+    <li data-i="${i}" class="${i === queueIndex ? "active" : ""}">
+      <span><div class="title">${escapeHtml(s.title)}</div><div class="artist">${escapeHtml(s.artist || "")}</div></span>
+      <span class="meta">${formatDuration(s.durationMs)}</span>
+    </li>
+  `).join("");
+  [...$("queueList").children].forEach((li) => {
+    li.onclick = () => { queueIndex = parseInt(li.dataset.i, 10); playCurrent(); };
+  });
+}
+
+function audioUrlFor(song) {
+  return "/api/songs/" + song.id + "/audio" + (guitarTrackIds.has(song.id) ? "?guitar=1" : "");
+}
+
+async function playCurrent() {
+  if (queue.length === 0) return;
+  const song = queue[queueIndex];
+  $("djMsg").textContent = "";
+  isLoadingTrack = true;
+  $("nowPlayingTitle").textContent = "Loading…";
+  $("nowPlayingArtist").textContent = "";
+  renderQueue();
+
+  audio.pause();
+  audio.src = audioUrlFor(song);
+  try {
+    await audio.play();
+    onTrackReady(song);
+  } catch (e) {
+    // No local audio (or some other playback error) -- try the YouTube fallback, same as Kasem natively.
+    try {
+      const fetchResult = await fetchJson("/api/songs/" + song.id + "/fetch-audio", { method: "POST" });
+      if (fetchResult.ok) {
+        audio.src = audioUrlFor(song);
+        await audio.play();
+        onTrackReady(song);
+        return;
+      }
+      throw new Error(fetchResult.message || "no audio available");
+    } catch (e2) {
+      isLoadingTrack = false;
+      consecutiveFailures++;
+      if (consecutiveFailures >= queue.length) {
+        $("djMsg").textContent = "Couldn't find playable audio for any song in this queue.";
+        $("nowPlayingTitle").textContent = "—";
+      } else {
+        $("djMsg").textContent = `Couldn't find audio for "${song.title}" — skipping.`;
+        continuePlayback(1);
+      }
+    }
+  }
+}
+
+function onTrackReady(song) {
+  isLoadingTrack = false;
+  consecutiveFailures = 0;
+  $("nowPlayingTitle").textContent = song.title;
+  $("nowPlayingArtist").textContent = song.artist || "";
+  $("playPauseBtn").textContent = "⏸ Pause";
+}
+
+function continuePlayback(step) {
+  if (queue.length === 0) return;
+  queueIndex = ((queueIndex + step) % queue.length + queue.length) % queue.length;
+  playCurrent();
+}
+
+audio.addEventListener("ended", () => continuePlayback(1));
+
+$("playPauseBtn").onclick = () => {
+  if (isLoadingTrack) return;
+  if (audio.paused) {
+    audio.play();
+    $("playPauseBtn").textContent = "⏸ Pause";
+  } else {
+    audio.pause();
+    $("playPauseBtn").textContent = "▶ Play";
+  }
+};
+$("prevBtn").onclick = () => continuePlayback(-1);
+$("nextBtn").onclick = () => continuePlayback(1);
+$("stopBtn").onclick = () => {
+  audio.pause();
+  audio.currentTime = 0;
+  $("playPauseBtn").textContent = "▶ Play";
+};
+
+$("backToPlaylistsBtn").onclick = () => {
+  audio.pause();
+  audio.src = "";
+  queue = [];
+  $("playerSection").style.display = "none";
+  $("pickerSection").style.display = "block";
+  loadPlaylists();
+};
+
+loadPlaylists().catch((e) => { $("playlistPicker").innerHTML = "Error: " + e.message; });
+</script>
+</body>
+</html>

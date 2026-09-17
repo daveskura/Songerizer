@@ -102,7 +102,7 @@ class AppServerService : Service() {
             this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Songerizer server running")
+            .setContentTitle("The Music I Love server running")
             .setContentText(addressText)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)

@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Music I Love &mdash; Recording Studio</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ctext y='19' font-size='19'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E">
+<style>
+  .studio-cols { display: flex; gap: 16px; align-items: flex-start; }
+  .studio-controls { flex: 1; min-width: 240px; }
+  .studio-lyrics { flex: 2; min-width: 280px; }
+  .studio-controls h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 14px 0 8px; }
+  .studio-controls h3:first-child { margin-top: 0; }
+  .studio-controls button { width: 100%; margin-bottom: 8px; }
+  .lyrics-scroll { max-height: 70vh; overflow: auto; }
+</style>
+</head>
+<body>
+<nav class="top">
+  <span class="brand">🎵 The Music I Love</span>
+  <a href="/">📖 Songbook</a>
+  <a href="/playlists.html">📂 Playlists</a>
+  <a href="/kasem.html">🎧 Kasem</a>
+  <a href="/rockyokie.html">📼 Rockyokie</a>
+  <a href="/recording-studio.html" class="active">🎙️ Studio</a>
+  <a href="/fhz.html">〰️ FHz</a>
+  <a href="/admin.html">🛠️ Admin</a>
+  <a href="/about.html">ℹ️ About</a>
+</nav>
+<div class="wrap">
+  <section id="pickerSection">
+    <h1 style="margin-bottom:2px">Recording Studio</h1>
+    <div class="sub">Pick a song to record.</div>
+    <input type="search" id="pickerSearch" placeholder="Search songs" style="width:100%;margin-bottom:8px">
+    <ul class="song-list" id="pickerList" style="max-height:60vh;overflow:auto"></ul>
+  </section>
+
+  <section id="sessionSection" style="display:none">
+    <div class="row" style="justify-content:space-between">
+      <div>
+        <h1 style="margin:0 0 2px" id="sessionTitle"></h1>
+        <div class="sub" id="sessionArtist" style="margin:0"></div>
+      </div>
+      <button id="backBtn" class="secondary">Back</button>
+    </div>
+    <div id="micWarning" class="msg err" style="display:none;margin:8px 0">Microphone permission is required to record.</div>
+
+    <div class="studio-cols" style="margin-top:12px">
+      <div class="studio-controls">
+        <h3>Record controls</h3>
+        <button id="recordBtn" class="danger">● Record</button>
+        <button id="stopBtn" disabled>■ Stop</button>
+        <div id="saveSlotRow" style="display:none">
+          <button id="saveSlot1Btn">Save to Slot 1</button>
+          <button id="saveSlot2Btn">Save to Slot 2</button>
+          <button id="discardTakeBtn" class="secondary">Discard</button>
+        </div>
+        <div class="msg" id="recordMsg"></div>
+
+        <h3>Song audio</h3>
+        <button id="playSongBtn">▶ Play</button>
+        <button id="stopSongBtn" disabled>■ Stop</button>
+        <div class="msg err" id="songAudioMsg"></div>
+
+        <h3>Guitar backing track</h3>
+        <button id="playGuitarBtn">▶ Play</button>
+        <button id="stopGuitarBtn" disabled>■ Stop</button>
+        <div class="msg err" id="guitarAudioMsg"></div>
+        <div class="sub" style="margin:4px 0 8px" id="guitarRecordLabel">Record your own backing track:</div>
+        <button id="recordGuitarBtn" class="danger">● Record Backing Track</button>
+        <button id="stopGuitarRecordBtn" disabled>■ Stop</button>
+        <div id="saveGuitarRow" style="display:none">
+          <button id="saveGuitarBtn">Save Backing Track</button>
+          <button id="discardGuitarBtn" class="secondary">Discard</button>
+        </div>
+        <div class="msg" id="guitarMsg"></div>
+
+        <h3>Saved recordings</h3>
+        <button id="slot1Btn" disabled>Slot 1: empty</button>
+        <button id="slot2Btn" disabled>Slot 2: empty</button>
+      </div>
+
+      <div class="studio-lyrics">
+        <h3>Song chords &amp; lyrics</h3>
+        <div class="sub" id="scrollStatus" style="margin-bottom:4px"></div>
+        <div class="lyrics lyrics-scroll" id="lyricsBox"></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script src="/app.js"></script>
+<script>
+let allSongsCache = [];
+let currentSong = null;
+
+let recordedStream = null;
+let mediaRecorder = null;
+let recordedChunks = [];
+let pendingTakeBlob = null;
+let pendingGuitarBlob = null;
+let guitarRecorder = null;
+let guitarChunks = [];
+let guitarStream = null;
+
+let songAudio = new Audio();
+let guitarAudio = new Audio();
+let slotAudio = new Audio();
+let playingSlot = null;
+
+function pickMimeType() {
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
+  return candidates.find((t) => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || "";
+}
+
+// ---- Song picker ----
+async function loadPicker() {
+  const result = await fetchJson("/api/songs");
+  allSongsCache = result.songs;
+  renderPicker();
+}
+function renderPicker() {
+  const q = $("pickerSearch").value.trim().toLowerCase();
+  const filtered = q ? allSongsCache.filter((s) => s.title.toLowerCase().includes(q) || (s.artist || "").toLowerCase().includes(q)) : allSongsCache;
+  $("pickerList").innerHTML = filtered.map((s) => `
+    <li data-id="${s.id}"><span><div class="title">${escapeHtml(s.title)}</div><div class="artist">${escapeHtml(s.artist || "")}</div></span></li>
+  `).join("");
+  [...$("pickerList").children].forEach((li) => {
+    li.onclick = () => openSong(parseInt(li.dataset.id, 10));
+  });
+}
+$("pickerSearch").addEventListener("input", renderPicker);
+
+async function openSong(id) {
+  currentSong = await fetchJson("/api/songs/" + id);
+  $("sessionTitle").textContent = currentSong.title;
+  $("sessionArtist").textContent = currentSong.artist || "";
+  $("lyricsBox").innerHTML = renderChordedLyrics(currentSong.content);
+  resetSessionState();
+  await refreshSlots();
+  $("pickerSection").style.display = "none";
+  $("sessionSection").style.display = "block";
+  requestMicPermission();
+}
+
+function resetSessionState() {
+  stopEverything();
+  pendingTakeBlob = null;
+  pendingGuitarBlob = null;
+  $("saveSlotRow").style.display = "none";
+  $("saveGuitarRow").style.display = "none";
+  $("recordMsg").textContent = "";
+  $("guitarMsg").textContent = "";
+  $("songAudioMsg").textContent = "";
+  $("guitarAudioMsg").textContent = "";
+  $("recordBtn").disabled = false;
+  $("stopBtn").disabled = true;
+  $("recordGuitarBtn").disabled = false;
+  $("stopGuitarRecordBtn").disabled = true;
+  scrollMode = "idle";
+  $("scrollStatus").textContent = "";
+}
+
+function stopEverything() {
+  songAudio.pause(); songAudio.currentTime = 0;
+  guitarAudio.pause(); guitarAudio.currentTime = 0;
+  slotAudio.pause(); slotAudio.currentTime = 0;
+  playingSlot = null;
+  $("playSongBtn").disabled = false; $("stopSongBtn").disabled = true;
+  $("playGuitarBtn").disabled = false; $("stopGuitarBtn").disabled = true;
+}
+
+$("backBtn").onclick = () => {
+  stopEverything();
+  $("sessionSection").style.display = "none";
+  $("pickerSection").style.display = "block";
+  loadPicker();
+};
+
+async function requestMicPermission() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream.getTracks().forEach((t) => t.stop());
+    $("micWarning").style.display = "none";
+  } catch (e) {
+    $("micWarning").style.display = "block";
+  }
+}
+
+// ---- Vocal take recording ----
+$("recordBtn").onclick = async () => {
+  try {
+    recordedStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    $("recordMsg").className = "msg err";
+    $("recordMsg").textContent = "Couldn't access the microphone: " + e.message;
+    return;
+  }
+  recordedChunks = [];
+  mediaRecorder = new MediaRecorder(recordedStream, pickMimeType() ? { mimeType: pickMimeType() } : undefined);
+  mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) recordedChunks.push(e.data); };
+  mediaRecorder.start();
+  $("recordMsg").className = "msg";
+  $("recordMsg").textContent = "";
+  $("recordBtn").disabled = true;
+  $("stopBtn").disabled = false;
+  $("saveSlotRow").style.display = "none";
+};
+$("stopBtn").onclick = () => {
+  if (!mediaRecorder) return;
+  mediaRecorder.onstop = () => {
+    recordedStream.getTracks().forEach((t) => t.stop());
+    pendingTakeBlob = new Blob(recordedChunks, { type: mediaRecorder.mimeType });
+    $("saveSlotRow").style.display = "block";
+    $("recordMsg").textContent = "Recording stopped. Choose a slot to save, or discard.";
+  };
+  mediaRecorder.stop();
+  $("recordBtn").disabled = false;
+  $("stopBtn").disabled = true;
+};
+async function saveTakeToSlot(slot) {
+  if (!pendingTakeBlob || !currentSong) return;
+  $("recordMsg").textContent = "Saving…";
+  try {
+    const r = await fetch(`/api/songs/${currentSong.id}/recordings/${slot}`, { method: "POST", body: pendingTakeBlob });
+    const json = await r.json();
+    if (!r.ok || json.ok === false) throw new Error(json.message || "save failed");
+    pendingTakeBlob = null;
+    $("saveSlotRow").style.display = "none";
+    $("recordMsg").textContent = `Saved to Slot ${slot}.`;
+    await refreshSlots();
+  } catch (e) {
+    $("recordMsg").className = "msg err";
+    $("recordMsg").textContent = "Save failed: " + e.message;
+  }
+}
+$("saveSlot1Btn").onclick = () => saveTakeToSlot(1);
+$("saveSlot2Btn").onclick = () => saveTakeToSlot(2);
+$("discardTakeBtn").onclick = () => {
+  pendingTakeBlob = null;
+  $("saveSlotRow").style.display = "none";
+  $("recordMsg").textContent = "";
+};
+
+// ---- Song / guitar-track playback ----
+$("playSongBtn").onclick = () => {
+  if (!currentSong) return;
+  stopEverything();
+  songAudio.src = "/api/songs/" + currentSong.id + "/audio";
+  $("songAudioMsg").textContent = "";
+  songAudio.play().then(() => {
+    $("playSongBtn").disabled = true; $("stopSongBtn").disabled = false;
+  }).catch(() => { $("songAudioMsg").textContent = "No audio file found for this song."; });
+};
+songAudio.addEventListener("ended", () => { $("playSongBtn").disabled = false; $("stopSongBtn").disabled = true; });
+$("stopSongBtn").onclick = () => { songAudio.pause(); songAudio.currentTime = 0; $("playSongBtn").disabled = false; $("stopSongBtn").disabled = true; };
+
+$("playGuitarBtn").onclick = () => {
+  if (!currentSong) return;
+  stopEverything();
+  guitarAudio.src = "/api/songs/" + currentSong.id + "/audio?guitar=1";
+  $("guitarAudioMsg").textContent = "";
+  guitarAudio.play().then(() => {
+    $("playGuitarBtn").disabled = true; $("stopGuitarBtn").disabled = false;
+  }).catch(() => { $("guitarAudioMsg").textContent = "No guitar backing track found for this song."; });
+};
+guitarAudio.addEventListener("ended", () => { $("playGuitarBtn").disabled = false; $("stopGuitarBtn").disabled = true; });
+$("stopGuitarBtn").onclick = () => { guitarAudio.pause(); guitarAudio.currentTime = 0; $("playGuitarBtn").disabled = false; $("stopGuitarBtn").disabled = true; };
+
+// ---- Guitar backing-track recording ----
+$("recordGuitarBtn").onclick = async () => {
+  stopEverything();
+  try {
+    guitarStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    $("guitarMsg").className = "msg err";
+    $("guitarMsg").textContent = "Couldn't access the microphone: " + e.message;
+    return;
+  }
+  guitarChunks = [];
+  guitarRecorder = new MediaRecorder(guitarStream, pickMimeType() ? { mimeType: pickMimeType() } : undefined);
+  guitarRecorder.ondataavailable = (e) => { if (e.data.size > 0) guitarChunks.push(e.data); };
+  guitarRecorder.start();
+  $("guitarMsg").className = "msg";
+  $("guitarMsg").textContent = "";
+  $("recordGuitarBtn").disabled = true;
+  $("stopGuitarRecordBtn").disabled = false;
+  $("saveGuitarRow").style.display = "none";
+};
+$("stopGuitarRecordBtn").onclick = () => {
+  if (!guitarRecorder) return;
+  guitarRecorder.onstop = () => {
+    guitarStream.getTracks().forEach((t) => t.stop());
+    pendingGuitarBlob = new Blob(guitarChunks, { type: guitarRecorder.mimeType });
+    $("saveGuitarRow").style.display = "block";
+    $("guitarMsg").textContent = "Recording stopped. Save or discard.";
+  };
+  guitarRecorder.stop();
+  $("recordGuitarBtn").disabled = false;
+  $("stopGuitarRecordBtn").disabled = true;
+};
+$("saveGuitarBtn").onclick = async () => {
+  if (!pendingGuitarBlob || !currentSong) return;
+  $("guitarMsg").textContent = "Saving…";
+  try {
+    const r = await fetch(`/api/songs/${currentSong.id}/guitar-track`, { method: "POST", body: pendingGuitarBlob });
+    const json = await r.json();
+    if (!r.ok || json.ok === false) throw new Error(json.message || "save failed");
+    pendingGuitarBlob = null;
+    $("saveGuitarRow").style.display = "none";
+    $("guitarMsg").textContent = "Backing track saved.";
+  } catch (e) {
+    $("guitarMsg").className = "msg err";
+    $("guitarMsg").textContent = "Save failed: " + e.message;
+  }
+};
+$("discardGuitarBtn").onclick = () => {
+  pendingGuitarBlob = null;
+  $("saveGuitarRow").style.display = "none";
+  $("guitarMsg").textContent = "";
+};
+
+// ---- Saved recordings (slots) ----
+async function refreshSlots() {
+  if (!currentSong) return;
+  const result = await fetchJson("/api/songs/" + currentSong.id + "/recordings");
+  result.slots.forEach((s) => {
+    const btn = $("slot" + s.slot + "Btn");
+    btn.disabled = !s.exists;
+    btn.textContent = s.exists ? `▶ Slot ${s.slot}` : `Slot ${s.slot}: empty`;
+  });
+}
+function toggleSlot(slot) {
+  if (playingSlot === slot) {
+    slotAudio.pause(); slotAudio.currentTime = 0;
+    playingSlot = null;
+    $("slot" + slot + "Btn").textContent = `▶ Slot ${slot}`;
+    return;
+  }
+  stopEverything();
+  slotAudio.src = `/api/songs/${currentSong.id}/recordings/${slot}`;
+  slotAudio.play();
+  playingSlot = slot;
+  $("slot" + slot + "Btn").textContent = `⏸ Slot ${slot}`;
+}
+slotAudio.addEventListener("ended", () => {
+  if (playingSlot) $("slot" + playingSlot + "Btn").textContent = `▶ Slot ${playingSlot}`;
+  playingSlot = null;
+});
+$("slot1Btn").onclick = () => toggleSlot(1);
+$("slot2Btn").onclick = () => toggleSlot(2);
+
+// ---- Teleprompter auto-scroll: tap the lyrics to arm a 10s countdown, then scroll at ~12px/sec ----
+const AUTO_SCROLL_COUNTDOWN_SECONDS = 10;
+const AUTO_SCROLL_PX_PER_SEC = 12;
+const AUTO_SCROLL_TICK_MS = 50;
+let scrollMode = "idle";
+let scrollTimer = null;
+
+$("lyricsBox").addEventListener("click", () => {
+  clearInterval(scrollTimer);
+  scrollMode = "countdown";
+  let secondsLeft = AUTO_SCROLL_COUNTDOWN_SECONDS;
+  $("scrollStatus").textContent = `Auto-scroll starting in ${secondsLeft}…`;
+  scrollTimer = setInterval(() => {
+    secondsLeft--;
+    if (secondsLeft <= 0) {
+      clearInterval(scrollTimer);
+      scrollMode = "scrolling";
+      $("scrollStatus").textContent = "▶ Auto-scrolling";
+      const pixelsPerTick = AUTO_SCROLL_PX_PER_SEC * (AUTO_SCROLL_TICK_MS / 1000);
+      scrollTimer = setInterval(() => {
+        const box = $("lyricsBox");
+        if (box.scrollTop >= box.scrollHeight - box.clientHeight) {
+          clearInterval(scrollTimer);
+          scrollMode = "idle";
+          $("scrollStatus").textContent = "";
+          return;
+        }
+        box.scrollTop += pixelsPerTick;
+      }, AUTO_SCROLL_TICK_MS);
+    } else {
+      $("scrollStatus").textContent = `Auto-scroll starting in ${secondsLeft}…`;
+    }
+  }, 1000);
+});
+
+loadPicker().catch((e) => { $("pickerList").innerHTML = "Error: " + e.message; });
+</script>
+</body>
+</html>

@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Music I Love &mdash; Rockyokie</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ctext y='19' font-size='19'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+<nav class="top">
+  <span class="brand">🎵 The Music I Love</span>
+  <a href="/">📖 Songbook</a>
+  <a href="/playlists.html">📂 Playlists</a>
+  <a href="/kasem.html">🎧 Kasem</a>
+  <a href="/rockyokie.html" class="active">📼 Rockyokie</a>
+  <a href="/recording-studio.html">🎙️ Studio</a>
+  <a href="/fhz.html">〰️ FHz</a>
+  <a href="/admin.html">🛠️ Admin</a>
+  <a href="/about.html">ℹ️ About</a>
+</nav>
+<div class="wrap">
+  <section id="searchSection">
+    <h1 style="margin-bottom:2px">Rockyokie — Save from YouTube</h1>
+    <div class="sub">Search YouTube by artist, title, lyric snippet, or paste a link.</div>
+    <div class="row" style="margin-bottom:8px">
+      <input type="text" id="query" placeholder="Artist, title, lyric snippet, or a YouTube link" style="flex:1;min-width:220px">
+      <button id="searchBtn">🔍 Search</button>
+      <button id="openLinkBtn" class="secondary" style="display:none">🔗 Open link</button>
+    </div>
+    <div class="msg err" id="searchMsg"></div>
+    <ul class="song-list" id="results"></ul>
+  </section>
+
+  <section id="saveSection" style="display:none">
+    <div class="row" style="justify-content:space-between">
+      <h1 style="margin:0">Rockyokie — Save from YouTube</h1>
+      <button id="backToSearchBtn" class="secondary">Back to search</button>
+    </div>
+    <input type="text" id="saveTitle" placeholder="Title" style="width:100%;margin:10px 0">
+    <input type="text" id="saveArtist" placeholder="Artist" style="width:100%;margin-bottom:8px">
+    <input type="text" id="saveCapo" placeholder="Capo" style="width:100%;margin-bottom:8px">
+    <textarea id="saveContent" placeholder="Lyrics / Chords" style="min-height:220px;width:100%"></textarea>
+    <div class="msg err" id="saveMsg" style="margin:8px 0"></div>
+    <div class="row">
+      <button id="askClaudeBtn" class="secondary">✨ Ask Claude for lyrics & chords</button>
+      <button id="saveBtn">💾 Save</button>
+      <a id="watchLink" href="#" target="_blank" rel="noopener"><button class="danger" type="button">▶ Watch on YouTube</button></a>
+    </div>
+  </section>
+</div>
+
+<script src="/app.js"></script>
+<script>
+let results = [];
+let selectedResult = null;
+
+function formatViewCount(viewCount) {
+  if (viewCount < 0) return "? views";
+  let value;
+  if (viewCount >= 1_000_000_000) value = (viewCount / 1_000_000_000).toFixed(1) + "B";
+  else if (viewCount >= 1_000_000) value = (viewCount / 1_000_000).toFixed(1) + "M";
+  else if (viewCount >= 1_000) value = (viewCount / 1_000).toFixed(1) + "K";
+  else value = String(viewCount);
+  return value + " views";
+}
+
+function renderResults() {
+  $("results").innerHTML = results.map((r, i) => `
+    <li data-i="${i}">
+      <span><div class="title">${escapeHtml(r.title)}</div>
+      <div class="artist">${escapeHtml(r.uploaderName)} &middot; ${formatDuration(r.durationSeconds * 1000)} &middot; ${formatViewCount(r.viewCount)}</div></span>
+    </li>
+  `).join("") || "<li class='sub' style='cursor:default'>No results.</li>";
+  [...$("results").children].forEach((li) => {
+    const i = parseInt(li.dataset.i, 10);
+    if (!isNaN(i)) li.onclick = () => openResult(results[i]);
+  });
+}
+
+async function runSearch() {
+  const q = $("query").value.trim();
+  if (!q) return;
+  $("searchMsg").textContent = "";
+  $("openLinkBtn").style.display = /^https?:\/\//.test(q) ? "inline-block" : "none";
+  try {
+    const result = await fetchJson("/api/youtube/search?q=" + encodeURIComponent(q));
+    results = result.results;
+    if (result.error) $("searchMsg").textContent = "Search failed: " + result.error;
+    renderResults();
+  } catch (e) {
+    $("searchMsg").textContent = "Search failed: " + e.message;
+  }
+}
+$("searchBtn").onclick = runSearch;
+$("query").addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(); });
+$("query").addEventListener("input", () => {
+  $("openLinkBtn").style.display = /^https?:\/\//.test($("query").value.trim()) ? "inline-block" : "none";
+});
+$("openLinkBtn").onclick = () => openResult({ title: "", uploaderName: "", url: $("query").value.trim(), durationSeconds: 0, viewCount: -1 });
+
+function openResult(result) {
+  selectedResult = result;
+  $("saveTitle").value = result.title;
+  $("saveArtist").value = result.uploaderName;
+  $("saveCapo").value = "";
+  $("saveContent").value = "";
+  $("saveMsg").textContent = "";
+  $("watchLink").href = result.url;
+  $("searchSection").style.display = "none";
+  $("saveSection").style.display = "block";
+}
+$("backToSearchBtn").onclick = () => {
+  $("saveSection").style.display = "none";
+  $("searchSection").style.display = "block";
+};
+
+$("askClaudeBtn").onclick = async () => {
+  const title = $("saveTitle").value.trim();
+  if (!title) { $("saveMsg").textContent = "Enter a title first."; return; }
+  $("askClaudeBtn").disabled = true;
+  $("saveMsg").textContent = "";
+  try {
+    const result = await fetchJson("/api/claude/lyrics", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, artist: $("saveArtist").value.trim() })
+    });
+    if (result.ok) $("saveContent").value = result.content;
+    else $("saveMsg").textContent = "Claude request failed: " + result.message;
+  } catch (e) {
+    $("saveMsg").textContent = "Claude request failed: " + e.message;
+  } finally {
+    $("askClaudeBtn").disabled = false;
+  }
+};
+
+$("saveBtn").onclick = async () => {
+  const title = $("saveTitle").value.trim();
+  if (!title || !selectedResult) { $("saveMsg").textContent = "Enter a title first."; return; }
+  $("saveBtn").disabled = true;
+  $("saveMsg").className = "msg err";
+  $("saveMsg").textContent = "Downloading & saving…";
+  try {
+    const result = await fetchJson("/api/youtube/save", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url: selectedResult.url,
+        title,
+        artist: $("saveArtist").value.trim(),
+        capo: $("saveCapo").value.trim(),
+        content: $("saveContent").value
+      })
+    });
+    if (result.ok) {
+      $("saveMsg").className = "msg ok";
+      $("saveMsg").textContent = "Saved.";
+    } else {
+      $("saveMsg").textContent = result.message || "Save failed.";
+    }
+  } catch (e) {
+    $("saveMsg").textContent = "Save failed: " + e.message;
+  } finally {
+    $("saveBtn").disabled = false;
+  }
+};
+</script>
+</body>
+</html>
