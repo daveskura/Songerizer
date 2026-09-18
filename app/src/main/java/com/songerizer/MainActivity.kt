@@ -184,7 +184,7 @@ private enum class MenuOption(
     val visible: Boolean = true
 ) {
     SIMON("Songbook", R.drawable.menu_simon),
-    DYLAN("Dylan", R.drawable.menu_dylan),
+    DYLAN("Write A Song", R.drawable.menu_dylan),
     KASEM("Kasem", R.drawable.menu_kasem),
     ROCKYOKIE("Rockyokie", R.drawable.menu_rockyokie),
     RECORDING_STUDIO("Recording Studio", R.drawable.menu_recording_studio),
@@ -375,8 +375,8 @@ private val ABOUT_ENTRIES = listOf(
             "version of “I swear I knew this already.”"
     ),
     AboutEntry(
-        "Dylan",
-        "Dylan is for the “what if I just wrote one line?” moments. It’s where new " +
+        "Write A Song",
+        "Write A Song is for the “what if I just wrote one line?” moments. It’s where new " +
             "song ideas go to be captured—lyrics and chords, no judgment, and definitely no " +
             "pressure to become a hit."
     ),
@@ -1475,7 +1475,7 @@ private fun PlaylistManagerScreen(
     LaunchedEffect(Unit) { refresh() }
 
     // Re-embeds every song into song_vectors, one at a time -- mainly for songs saved before
-    // Dylan/Rockyokie started writing embeddings on save (see SongRepository.upsertSong callers),
+    // Write A Song/Rockyokie started writing embeddings on save (see SongRepository.upsertSong callers),
     // but also doubles as a way to pick up embedding-logic changes without the offline Python script.
     fun rebuildSearchIndex() {
         isRebuildingIndex = true
@@ -2635,7 +2635,7 @@ private fun DylanScreen(
 
     Column(modifier = modifier.fillMaxHeight()) {
         Text(
-            text = if (originalTitle != null) "Dylan — Edit Song" else "Dylan — New Song",
+            text = if (originalTitle != null) "Write A Song — Edit Song" else "Write A Song — New Song",
             fontSize = 24.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(bottom = 8.dp)
