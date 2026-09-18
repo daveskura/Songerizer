@@ -1,6 +1,6 @@
 package com.songerizer.data.remote
 
-import com.songerizer.BuildConfig
+import com.songerizer.data.local.AppSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -21,9 +21,10 @@ object ClaudeClient {
         prompt: String,
         model: String = CLAUDE_DEFAULT_MODEL
     ): Result<String> = withContext(Dispatchers.IO) {
-        if (BuildConfig.ANTHROPIC_API_KEY.isBlank()) {
+        val apiKey = AppSettings.effectiveAnthropicApiKey
+        if (apiKey.isBlank()) {
             return@withContext Result.failure(
-                IllegalStateException("Set ANTHROPIC_API_KEY in local.properties and rebuild")
+                IllegalStateException("Set an Anthropic API key in Admin > Settings first")
             )
         }
         try {
@@ -31,7 +32,7 @@ object ClaudeClient {
                 requestMethod = "POST"
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("x-api-key", BuildConfig.ANTHROPIC_API_KEY)
+                setRequestProperty("x-api-key", apiKey)
                 setRequestProperty("anthropic-version", "2023-06-01")
                 connectTimeout = 30_000
                 readTimeout = 30_000

@@ -79,3 +79,16 @@ function renderChordedLyrics(content) {
     return `<span class="lyric-line">${escapeHtml(line || " ")}</span>`;
   }).join("");
 }
+
+// Fills in the "Shared From <name>" nav label on every page (see shared.html) without having to
+// hand-template the display name into every page's static nav block.
+(async () => {
+  const label = $("sharedNavLabel");
+  if (!label) return;
+  try {
+    const settings = await fetchJson("/api/settings");
+    label.textContent = settings.displayName ? "Shared From " + settings.displayName : "Shared";
+  } catch (e) {
+    label.textContent = "Shared";
+  }
+})();

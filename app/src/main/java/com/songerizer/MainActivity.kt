@@ -2,6 +2,7 @@ package com.songerizer
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.graphics.BitmapFactory
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
@@ -89,6 +90,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -98,6 +102,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -109,6 +114,7 @@ import com.songerizer.admin.EnrichmentStatus
 import com.songerizer.admin.MetadataEnrichment
 import com.songerizer.admin.SqlConsole
 import com.songerizer.admin.SqlOutcome
+import com.songerizer.data.local.AppSettings
 import com.songerizer.data.local.LocalDatabase
 import com.songerizer.data.local.TempoDetector
 import com.songerizer.data.local.audioFileFor
@@ -148,6 +154,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        AppSettings.init(applicationContext)
         val localDatabase = LocalDatabase(this)
         val songRepository = SongRepository(localDatabase)
         val statsRepository = StatsRepository(localDatabase)
@@ -181,16 +188,20 @@ class MainActivity : ComponentActivity() {
 private enum class MenuOption(
     val label: String,
     @DrawableRes val iconRes: Int? = null,
-    val visible: Boolean = true
+    val visible: Boolean = true,
+    // Matches the key the same icon is served/overridden under on the web side (see
+    // SettingsRoutes.ICON_KEYS and SongerizerServer's NAV_ICON_REGEX handling) -- uploading a
+    // replacement PNG from admin.html swaps this tile's icon too, not just the HTML nav's.
+    val iconKey: String? = null
 ) {
-    SIMON("Songbook", R.drawable.menu_simon),
-    DYLAN("Write A Song", R.drawable.menu_dylan),
-    KASEM("DJ Bees", R.drawable.menu_kasem),
-    ROCKYOKIE("Search YouTube", R.drawable.menu_rockyokie),
-    RECORDING_STUDIO("Recording Studio", R.drawable.menu_recording_studio),
-    EINSTEIN("Playlist Maker", R.drawable.menu_einstein),
-    FHZ("FHz", R.drawable.menu_fhz),
-    ABOUT("About", R.drawable.menu_about),
+    SIMON("Songbook", R.drawable.menu_simon, iconKey = "songbook"),
+    DYLAN("Write A Song", R.drawable.menu_dylan, iconKey = "dylan"),
+    KASEM("DJ Bees", R.drawable.menu_kasem, iconKey = "kasem"),
+    ROCKYOKIE("Search YouTube", R.drawable.menu_rockyokie, iconKey = "rockyokie"),
+    RECORDING_STUDIO("Recording Studio", R.drawable.menu_recording_studio, iconKey = "recording-studio"),
+    EINSTEIN("Playlist Maker", R.drawable.menu_einstein, iconKey = "playlists"),
+    FHZ("FHz", R.drawable.menu_fhz, iconKey = "fhz"),
+    ABOUT("About", R.drawable.menu_about, iconKey = "about"),
     ADMIN("Admin")
 }
 
@@ -327,7 +338,7 @@ private fun MenuTile(option: MenuOption, onClick: () -> Unit, modifier: Modifier
         Box(modifier = Modifier.fillMaxSize()) {
             if (option.iconRes != null) {
                 Image(
-                    painter = painterResource(option.iconRes),
+                    painter = overridableIconPainter(option.iconKey, option.iconRes),
                     contentDescription = option.label,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
@@ -363,6 +374,23 @@ private fun MenuTile(option: MenuOption, onClick: () -> Unit, modifier: Modifier
             }
         }
     }
+}
+
+/**
+ * [fallbackRes] unless [iconKey] has a replacement uploaded from admin.html's Icons section (see
+ * SettingsRoutes.saveIcon), in which case that PNG is decoded and used instead. Re-checks the
+ * override file's mtime on every recomposition of this key so a fresh upload shows up the next
+ * time this screen recomposes, without needing an app restart.
+ */
+@Composable
+private fun overridableIconPainter(iconKey: String?, @DrawableRes fallbackRes: Int): Painter {
+    if (iconKey == null) return painterResource(fallbackRes)
+    val context = LocalContext.current
+    val overrideFile = remember(iconKey) { File(context.getExternalFilesDir(null), "custom_icons/$iconKey.png") }
+    val bitmap = remember(iconKey, overrideFile.lastModified()) {
+        if (overrideFile.isFile) BitmapFactory.decodeFile(overrideFile.absolutePath)?.asImageBitmap() else null
+    }
+    return bitmap?.let { BitmapPainter(it) } ?: painterResource(fallbackRes)
 }
 
 private data class AboutEntry(val name: String, val description: String)
@@ -502,6 +530,12 @@ private fun AdminScreen(
     var outcome by remember { mutableStateOf<SqlOutcome?>(null) }
     var queryRunning by remember { mutableStateOf(false) }
 
+    var showSettings by remember { mutableStateOf(false) }
+    var displayNameField by remember { mutableStateOf(AppSettings.displayName) }
+    var anthropicKeyField by remember { mutableStateOf("") }
+    var geminiKeyField by remember { mutableStateOf("") }
+    var settingsMessage by remember { mutableStateOf<String?>(null) }
+
     var showEnrichment by remember { mutableStateOf(false) }
     // The technical/tempo/descriptive-tag/word-density passes themselves live in
     // com.songerizer.admin.MetadataEnrichment; EnrichmentJobs runs them as background jobs owned
@@ -633,6 +667,73 @@ private fun AdminScreen(
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
+        }
+
+        Text(
+            text = if (showSettings) "▾ Settings" else "▸ Settings",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFF64B5F6),
+            modifier = Modifier
+                .clickable { showSettings = !showSettings }
+                .padding(vertical = 6.dp)
+        )
+        if (showSettings) {
+            OutlinedTextField(
+                value = displayNameField,
+                onValueChange = { displayNameField = it },
+                label = { Text("Display name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+            )
+            Text(
+                text = "Used for the \"Shared From …\" page in the web UI.",
+                fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            Button(onClick = {
+                AppSettings.displayName = displayNameField.trim()
+                settingsMessage = "Display name saved."
+            }) { Text("Save name") }
+
+            OutlinedTextField(
+                value = anthropicKeyField,
+                onValueChange = { anthropicKeyField = it },
+                label = { Text("Anthropic API key override (blank = keep current)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp)
+            )
+            OutlinedTextField(
+                value = geminiKeyField,
+                onValueChange = { geminiKeyField = it },
+                label = { Text("Gemini API key override (blank = keep current)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+            )
+            Button(onClick = {
+                if (anthropicKeyField.isNotBlank()) AppSettings.anthropicApiKeyOverride = anthropicKeyField.trim()
+                if (geminiKeyField.isNotBlank()) AppSettings.geminiApiKeyOverride = geminiKeyField.trim()
+                anthropicKeyField = ""
+                geminiKeyField = ""
+                settingsMessage = "Key(s) saved."
+            }) { Text("Save keys") }
+            Text(
+                text = "Anthropic: " + (if (AppSettings.anthropicApiKeyOverride != null) "custom" else "build default") +
+                    "  ·  Gemini: " + (if (AppSettings.geminiApiKeyOverride != null) "custom" else "build default"),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            settingsMessage?.let {
+                Text(text = it, color = Color(0xFF43A047), fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            }
+            Text(
+                text = "Custom icon uploads are in admin.html (open the web server above in a browser).",
+                fontSize = 12.sp,
+                color = Color.Gray,
+                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+            )
         }
 
         Text(
@@ -3119,6 +3220,7 @@ fun SongDetailScreen(
     // deciding a detector change is actually worth re-running over the whole library.
     var isCheckingTempo by remember(song.id) { mutableStateOf(false) }
     var tempoCheckResult by remember(song.id) { mutableStateOf<String?>(null) }
+    var shareMessage by remember(song.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     fun checkTempo() {
@@ -3322,8 +3424,17 @@ fun SongDetailScreen(
                         ) { checkTempo() }
                     )
                 }
+                add(
+                    IconAction(glyph = "📤", description = "Share to web") {
+                        AppSettings.sharedSongId = song.id
+                        shareMessage = "Shared \"${song.title}\" — open Shared from a browser to view it."
+                    }
+                )
             }
         )
+        shareMessage?.let {
+            Text(text = it, color = Color(0xFF64B5F6), modifier = Modifier.padding(top = 8.dp))
+        }
         downloadStatusMessage?.let {
             Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(top = 8.dp))
         }

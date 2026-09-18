@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Music I Love &mdash; Shared</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ctext y='19' font-size='19'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+<nav class="top">
+  <span class="brand">🎵 The Music I Love</span>
+  <a href="/"><img class="nav-icon" src="/images/icons/songbook.png" alt="">Songbook</a>
+  <a href="/playlists.html"><img class="nav-icon" src="/images/icons/playlists.png" alt="">Playlist Maker</a>
+  <a href="/kasem.html"><img class="nav-icon" src="/images/icons/kasem.png" alt="">DJ Bees</a>
+  <a href="/rockyokie.html"><img class="nav-icon" src="/images/icons/rockyokie.png" alt="">Search YouTube</a>
+  <a href="/recording-studio.html"><img class="nav-icon" src="/images/icons/recording-studio.png" alt="">Studio</a>
+  <a href="/fhz.html"><img class="nav-icon" src="/images/icons/fhz.png" alt="">FHz</a>
+  <a href="/shared.html" class="active"><img class="nav-icon" src="/images/icons/shared.png" alt=""><span id="sharedNavLabel">Shared</span></a>
+  <a href="/admin.html">🛠️ Admin</a>
+  <a href="/about.html"><img class="nav-icon" src="/images/icons/about.png" alt="">About</a>
+</nav>
+<div class="wrap">
+  <section>
+    <div class="row" style="justify-content:space-between">
+      <h1 id="pageTitle" style="margin:0">Shared</h1>
+      <button id="unshareBtn" class="secondary" style="display:none">Unshare</button>
+    </div>
+    <div id="content" class="sub" style="margin-top:12px">Loading&hellip;</div>
+  </section>
+</div>
+
+<div class="player" id="player" style="display:none">
+  <div class="now">
+    <div class="title" id="nowTitle"></div>
+    <div class="artist" id="nowArtist"></div>
+  </div>
+  <audio id="audio" controls></audio>
+  <span id="playerMsg" class="msg err" style="margin:0"></span>
+</div>
+
+<script src="/app.js"></script>
+<script>
+let currentSongId = null;
+
+function play(song) {
+  const audio = $("audio");
+  $("player").style.display = "flex";
+  $("nowTitle").textContent = song.title;
+  $("nowArtist").textContent = song.artist || "";
+  $("playerMsg").textContent = "";
+  audio.src = "/api/songs/" + song.id + "/audio";
+  audio.play().catch(() => {});
+}
+$("audio").onerror = () => { $("playerMsg").textContent = "No audio file for this song on the device."; };
+
+function renderSong(song) {
+  $("content").className = "";
+  $("content").innerHTML = `
+    <h2 style="text-transform:none;letter-spacing:0;color:var(--text);font-size:18px">${escapeHtml(song.title)}</h2>
+    <div class="sub" style="margin-bottom:8px">
+      ${escapeHtml(song.artist || "")}${song.songKey ? " &middot; Key: " + escapeHtml(song.songKey) : ""}${song.capo ? " &middot; Capo: " + escapeHtml(song.capo) : ""}
+    </div>
+    <div class="row" style="margin-bottom:12px">
+      <button id="playBtn">▶ Play</button>
+    </div>
+    <div class="lyrics">${renderChordedLyrics(song.content)}</div>
+  `;
+  $("playBtn").onclick = () => play(song);
+}
+
+async function refresh() {
+  try {
+    const j = await fetchJson("/api/shared-song");
+    $("pageTitle").textContent = j.displayName ? "Shared From " + j.displayName : "Shared";
+    if (!j.song) {
+      currentSongId = null;
+      $("unshareBtn").style.display = "none";
+      $("player").style.display = "none";
+      $("content").className = "sub";
+      $("content").textContent = "Nothing shared yet. Open a song in the Songerizer app and tap Share.";
+    } else {
+      $("unshareBtn").style.display = "";
+      if (j.song.id !== currentSongId) {
+        currentSongId = j.song.id;
+        renderSong(j.song);
+      }
+    }
+  } catch (e) {
+    $("content").className = "sub";
+    $("content").textContent = "Could not load: " + e.message;
+  }
+}
+
+function poll() {
+  refresh().finally(() => setTimeout(poll, 2000));
+}
+
+$("unshareBtn").onclick = async () => {
+  await fetchJson("/api/shared-song", { method: "DELETE" }).catch(() => {});
+  refresh();
+};
+
+poll();
+</script>
+</body>
+</html>

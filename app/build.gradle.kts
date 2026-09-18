@@ -96,6 +96,20 @@ android {
                 enable = false
             }
         }
+        // The version meant to be shared with other people: no personal songs/playlists (see
+        // app/src/distribution/assets/songs.db, built by build_empty_seed_db.py) and no personal
+        // API keys baked in -- downloaders add their own free Gemini key in Admin > Settings
+        // (AppSettings' runtime override); there's no free Claude tier, so Claude-only features
+        // just show the existing "no key set" message. Reuses debug's signing config (the local
+        // debug.keystore) rather than a dedicated release key -- fine for informal sharing.
+        // applicationIdSuffix lets this coexist on a dev device alongside the real app for testing.
+        create("distribution") {
+            initWith(getByName("debug"))
+            isDebuggable = false
+            applicationIdSuffix = ".public"
+            buildConfigField("String", "ANTHROPIC_API_KEY", "\"\"")
+            buildConfigField("String", "GEMINI_API_KEY", "\"\"")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -128,7 +142,9 @@ val syncSeedDatabase = tasks.register<Copy>("syncSeedDatabase") {
     into(layout.projectDirectory.dir("src/main/assets"))
 }
 tasks.named("preBuild") { dependsOn(syncSeedDatabase) }
-tasks.matching { it.name == "mergeDebugAssets" || it.name == "mergeReleaseAssets" }.configureEach {
+tasks.matching {
+    it.name == "mergeDebugAssets" || it.name == "mergeReleaseAssets" || it.name == "mergeDistributionAssets"
+}.configureEach {
     dependsOn(syncSeedDatabase)
 }
 
@@ -136,7 +152,9 @@ tasks.matching { it.name == "mergeDebugAssets" || it.name == "mergeReleaseAssets
 // installRelease), appended as a doLast so it only runs once that install has actually
 // succeeded -- not on every plain compile/assemble used to just check the build works.
 afterEvaluate {
-    tasks.matching { it.name == "installDebug" || it.name == "installRelease" }.configureEach {
+    tasks.matching {
+        it.name == "installDebug" || it.name == "installRelease" || it.name == "installDistribution"
+    }.configureEach {
         // The doLast below reads/writes a script-level val, which the configuration cache
         // can't serialize (it'd need to snapshot this whole build script). Only these two
         // install tasks pay the re-configuration cost; everything else stays cached.

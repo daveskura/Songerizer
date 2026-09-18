@@ -16,6 +16,7 @@
   <a href="/rockyokie.html"><img class="nav-icon" src="/images/icons/rockyokie.png" alt="">Search YouTube</a>
   <a href="/recording-studio.html"><img class="nav-icon" src="/images/icons/recording-studio.png" alt="">Studio</a>
   <a href="/fhz.html"><img class="nav-icon" src="/images/icons/fhz.png" alt="">FHz</a>
+  <a href="/shared.html"><img class="nav-icon" src="/images/icons/shared.png" alt=""><span id="sharedNavLabel">Shared</span></a>
   <a href="/admin.html">🛠️ Admin</a>
   <a href="/about.html" class="active"><img class="nav-icon" src="/images/icons/about.png" alt="">About</a>
 </nav>
@@ -25,6 +26,19 @@
     <div class="sub" id="version">Loading version…</div>
 
     <div id="entries"></div>
+  </section>
+
+  <section id="getAppSection" style="display:none">
+    <h2>Get the app</h2>
+    <p class="sub" style="margin:0 0 12px">
+      Want this on your own phone? Download TheSongsILove.apk below and install it (opening it
+      prompts Android to let you install it &mdash; you may need to allow installs from this
+      source once). This copy starts empty, with none of this library's songs; add your own from
+      Songbook, and add a free Gemini API key in Admin &gt; Settings if you want search/tagging
+      features.
+    </p>
+    <a href="/distribution/download" id="getAppBtn"><button>Download TheSongsILove.apk</button></a>
+    <p id="getAppInfo" class="sub" style="margin:8px 0 0"></p>
   </section>
 </div>
 
@@ -79,6 +93,14 @@ $("entries").innerHTML = ENTRIES.map((e) => `
 fetchJson("/api/about")
   .then((info) => { $("version").textContent = `Version ${info.versionName} (built ${info.buildDate})`; })
   .catch(() => { $("version").textContent = ""; });
+
+fetchJson("/api/distribution")
+  .then((info) => {
+    if (!info.available) return;
+    $("getAppSection").style.display = "";
+    $("getAppInfo").textContent = "Uploaded " + new Date(info.uploadedAt).toLocaleDateString();
+  })
+  .catch(() => {});
 </script>
 </body>
 </html>

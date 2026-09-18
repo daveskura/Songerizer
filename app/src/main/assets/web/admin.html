@@ -11,6 +11,9 @@
   .tables-list button { background: transparent; color: var(--text); }
   .tables-list button.active { background: var(--accent); color: #fff; }
   .pager { display: flex; gap: 8px; align-items: center; margin-top: 10px; font-size: 13px; color: var(--muted); }
+  .icon-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .icon-row img { width: 36px; height: 36px; object-fit: cover; border-radius: 6px; background: var(--panel); }
+  .icon-row .icon-label { width: 140px; font-size: 13px; }
 </style>
 </head>
 <body>
@@ -22,12 +25,50 @@
   <a href="/rockyokie.html"><img class="nav-icon" src="/images/icons/rockyokie.png" alt="">Search YouTube</a>
   <a href="/recording-studio.html"><img class="nav-icon" src="/images/icons/recording-studio.png" alt="">Studio</a>
   <a href="/fhz.html"><img class="nav-icon" src="/images/icons/fhz.png" alt="">FHz</a>
+  <a href="/shared.html"><img class="nav-icon" src="/images/icons/shared.png" alt=""><span id="sharedNavLabel">Shared</span></a>
   <a href="/admin.html" class="active">🛠️ Admin</a>
   <a href="/about.html"><img class="nav-icon" src="/images/icons/about.png" alt="">About</a>
 </nav>
 <div class="wrap">
   <h1>The Music I Love Admin</h1>
-  <p class="sub">Backup/restore, the SQL console, and library-wide metadata enrichment.</p>
+  <p class="sub">Settings, backup/restore, the SQL console, and library-wide metadata enrichment.</p>
+
+  <section>
+    <h2>Settings</h2>
+    <div class="row" style="margin-bottom:8px">
+      <input type="text" id="displayNameInput" placeholder="Display name" style="flex:1;min-width:160px">
+      <button id="saveDisplayNameBtn" class="secondary">Save name</button>
+    </div>
+    <p class="sub" style="margin:0 0 12px">Used for the &ldquo;Shared From &hellip;&rdquo; page (see the Shared nav link).</p>
+    <div class="row" style="margin-bottom:8px">
+      <input type="password" id="anthropicKeyInput" placeholder="Anthropic API key (leave blank to keep current)" style="flex:1;min-width:220px">
+      <input type="password" id="geminiKeyInput" placeholder="Gemini API key (leave blank to keep current)" style="flex:1;min-width:220px">
+      <button id="saveKeysBtn" class="secondary">Save keys</button>
+    </div>
+    <p class="sub" id="keyStatus" style="margin:0 0 12px">Loading&hellip;</p>
+    <div id="settingsMsg" class="msg"></div>
+
+    <h3 style="margin:18px 0 10px">Icons</h3>
+    <p class="sub" style="margin:0 0 12px">
+      Replace any nav/menu icon with your own PNG &mdash; changes show up in this web UI and on
+      the app's home screen. &ldquo;Reset&rdquo; goes back to the built-in icon.
+    </p>
+    <div id="iconList"></div>
+  </section>
+
+  <section>
+    <h2>Distribute</h2>
+    <p class="sub" style="margin:0 0 12px">
+      TheSongsILove.apk &mdash; the version of this app that's safe to hand to other people, with
+      no songs, playlists, or API keys baked in. The About page offers it to anyone browsing here.
+      To update it, run <code>push_distribution.ps1</code> from your PC; it rebuilds and pushes
+      the latest copy here in one step.
+    </p>
+    <p id="distributionInfo" class="sub" style="margin:0 0 8px">Loading&hellip;</p>
+    <div class="row">
+      <a href="/distribution/download" id="distributionDownloadLink"><button class="secondary">Download TheSongsILove.apk</button></a>
+    </div>
+  </section>
 
   <section>
     <h2>Backup</h2>
@@ -520,6 +561,129 @@ $("sql").addEventListener("keydown", (e) => {
 });
 
 loadBackupInfo();
+
+// --- Settings ---------------------------------------------------------
+
+const ICONS = [
+  ["songbook", "Songbook"], ["dylan", "Write A Song"], ["kasem", "DJ Bees"],
+  ["rockyokie", "Search YouTube"], ["recording-studio", "Recording Studio"],
+  ["playlists", "Playlist Maker"], ["fhz", "FHz"], ["about", "About"], ["shared", "Shared"]
+];
+
+async function loadSettings() {
+  try {
+    const j = await fetchJson("/api/settings");
+    $("displayNameInput").value = j.displayName || "";
+    $("keyStatus").textContent =
+      "Anthropic key: " + (j.hasAnthropicKeyOverride ? "custom" : "build default") +
+      " — Gemini key: " + (j.hasGeminiKeyOverride ? "custom" : "build default");
+  } catch (e) {
+    $("keyStatus").textContent = "Could not load settings: " + e.message;
+  }
+}
+
+$("saveDisplayNameBtn").onclick = async () => {
+  const msg = $("settingsMsg");
+  msg.className = "msg"; msg.textContent = "Saving…";
+  try {
+    await fetchJson("/api/settings", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ displayName: $("displayNameInput").value.trim() })
+    });
+    msg.className = "msg ok"; msg.textContent = "Saved.";
+  } catch (e) {
+    msg.className = "msg err"; msg.textContent = "Save failed: " + e.message;
+  }
+};
+
+$("saveKeysBtn").onclick = async () => {
+  const msg = $("settingsMsg");
+  const body = {};
+  if ($("anthropicKeyInput").value) body.anthropicApiKey = $("anthropicKeyInput").value.trim();
+  if ($("geminiKeyInput").value) body.geminiApiKey = $("geminiKeyInput").value.trim();
+  if (!Object.keys(body).length) { msg.className = "msg err"; msg.textContent = "Enter a key to save."; return; }
+  msg.className = "msg"; msg.textContent = "Saving…";
+  try {
+    await fetchJson("/api/settings", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+    });
+    $("anthropicKeyInput").value = ""; $("geminiKeyInput").value = "";
+    msg.className = "msg ok"; msg.textContent = "Saved.";
+    loadSettings();
+  } catch (e) {
+    msg.className = "msg err"; msg.textContent = "Save failed: " + e.message;
+  }
+};
+
+function renderIconList() {
+  const list = $("iconList");
+  list.innerHTML = "";
+  for (const [key, label] of ICONS) {
+    const row = document.createElement("div");
+    row.className = "icon-row";
+    const img = document.createElement("img");
+    img.src = "/images/icons/" + key + ".png?t=" + Date.now();
+    img.alt = "";
+    const labelEl = document.createElement("span");
+    labelEl.className = "icon-label";
+    labelEl.textContent = label;
+    const fileInput = document.createElement("input");
+    fileInput.type = "file";
+    fileInput.accept = "image/png";
+    const uploadBtn = document.createElement("button");
+    uploadBtn.className = "secondary";
+    uploadBtn.textContent = "Upload";
+    uploadBtn.onclick = async () => {
+      const f = fileInput.files[0];
+      if (!f) return;
+      uploadBtn.disabled = true;
+      try {
+        await fetch("/api/settings/icon?name=" + encodeURIComponent(key), {
+          method: "POST", body: f, headers: { "Content-Type": "image/png" }
+        });
+        img.src = "/images/icons/" + key + ".png?t=" + Date.now();
+        fileInput.value = "";
+      } catch (e) {
+        alert("Upload failed: " + e.message);
+      }
+      uploadBtn.disabled = false;
+    };
+    const resetBtn = document.createElement("button");
+    resetBtn.className = "secondary";
+    resetBtn.textContent = "Reset";
+    resetBtn.onclick = async () => {
+      resetBtn.disabled = true;
+      try {
+        await fetch("/api/settings/icon?name=" + encodeURIComponent(key), { method: "DELETE" });
+        img.src = "/images/icons/" + key + ".png?t=" + Date.now();
+      } catch (e) {
+        alert("Reset failed: " + e.message);
+      }
+      resetBtn.disabled = false;
+    };
+    row.append(img, labelEl, fileInput, uploadBtn, resetBtn);
+    list.appendChild(row);
+  }
+}
+
+loadSettings();
+renderIconList();
+
+// --- Distribute ---------------------------------------------------------
+
+async function loadDistributionInfo() {
+  try {
+    const j = await fetchJson("/api/distribution");
+    $("distributionInfo").textContent = j.available
+      ? "Available: " + fmtBytes(j.bytes) + ", pushed " + new Date(j.uploadedAt).toLocaleString()
+      : "Nothing pushed yet -- run push_distribution.ps1.";
+    $("distributionDownloadLink").style.display = j.available ? "" : "none";
+  } catch (e) {
+    $("distributionInfo").textContent = "Could not load: " + e.message;
+  }
+}
+
+loadDistributionInfo();
 </script>
 </body>
 </html>

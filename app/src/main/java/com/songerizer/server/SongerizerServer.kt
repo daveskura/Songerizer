@@ -6,6 +6,7 @@ import android.os.Looper
 import android.util.Log
 import com.songerizer.BuildConfig
 import com.songerizer.admin.BackupManager
+import com.songerizer.data.local.AppSettings
 import com.songerizer.data.local.LocalDatabase
 import com.songerizer.data.repository.EinsteinRepository
 import com.songerizer.data.repository.PlaylistRepository
@@ -18,6 +19,7 @@ import com.songerizer.server.routes.FrequencyRoutes
 import com.songerizer.server.routes.PlaylistRoutes
 import com.songerizer.server.routes.RecordingRoutes
 import com.songerizer.server.routes.SearchRoutes
+import com.songerizer.server.routes.SettingsRoutes
 import com.songerizer.server.routes.SongRoutes
 import com.songerizer.server.routes.YouTubeRoutes
 import org.json.JSONObject
@@ -72,6 +74,8 @@ class SongerizerServer(
     private val youTubeRoutes = YouTubeRoutes(context, songRepository, einsteinRepository, miniLmEmbedder)
     private val claudeRoutes = ClaudeRoutes()
     private val recordingRoutes = RecordingRoutes(context, songRepository)
+    private val settingsRoutes = SettingsRoutes(context)
+    private val iconOverrideDir = File(context.getExternalFilesDir(null), "custom_icons")
 
     fun start() {
         if (isAlive) return
@@ -157,13 +161,18 @@ class SongerizerServer(
         if (method == "GET" && path == "/kasem.html") return serveAsset(output, "web/kasem.html")
         if (method == "GET" && path == "/rockyokie.html") return serveAsset(output, "web/rockyokie.html")
         if (method == "GET" && path == "/recording-studio.html") return serveAsset(output, "web/recording-studio.html")
+        if (method == "GET" && path == "/shared.html") return serveAsset(output, "web/shared.html")
         if (method == "GET" && path == "/app.js") return serveAsset(output, "web/app.js", "application/javascript; charset=utf-8")
         if (method == "GET" && path == "/style.css") return serveAsset(output, "web/style.css", "text/css; charset=utf-8")
         HERO_IMAGE_REGEX.matchEntire(path)?.let { m ->
             if (method == "GET") return serveAsset(output, "web/images/${m.groupValues[1]}.jpg", "image/jpeg")
         }
         NAV_ICON_REGEX.matchEntire(path)?.let { m ->
-            if (method == "GET") return serveAsset(output, "web/images/icons/${m.groupValues[1]}.png", "image/png")
+            if (method == "GET") {
+                val override = File(iconOverrideDir, "${m.groupValues[1]}.png")
+                return if (override.isFile) serveFile(output, override, "image/png")
+                else serveAsset(output, "web/images/icons/${m.groupValues[1]}.png", "image/png")
+            }
         }
 
         // Songs
@@ -265,6 +274,45 @@ class SongerizerServer(
         // Claude (Dylan/Rockyokie "Ask Claude for lyrics & chords")
         if (method == "POST" && path == "/api/claude/lyrics") return writeJson(output, 200, claudeRoutes.lyrics(bodyJson(req, input, output)))
 
+        // Shared song (native "Share to web" button -> shared.html)
+        if (method == "GET" && path == "/api/shared-song") return writeJson(output, 200, sharedSongJson())
+        if (method == "POST" && path == "/api/shared-song") {
+            val id = bodyJson(req, input, output).optInt("songId", -1)
+            if (id < 0) throw IllegalArgumentException("songId is required")
+            AppSettings.sharedSongId = id
+            return writeJson(output, 200, JSONObject().put("ok", true))
+        }
+        if (method == "DELETE" && path == "/api/shared-song") {
+            AppSettings.sharedSongId = null
+            return writeJson(output, 200, JSONObject().put("ok", true))
+        }
+
+        // Settings (display name, API key overrides, custom icon upload/reset)
+        if (method == "GET" && path == "/api/settings") return writeJson(output, 200, settingsRoutes.get())
+        if (method == "POST" && path == "/api/settings") return writeJson(output, 200, settingsRoutes.update(bodyJson(req, input, output)))
+        if (path == "/api/settings/icon") {
+            val name = req.query["name"] ?: throw IllegalArgumentException("name is required")
+            if (method == "POST") {
+                val upload = File(context.cacheDir, "icon-upload-$name.tmp")
+                return try {
+                    drainBodyToFile(req, input, output, upload)
+                    writeJson(output, 200, settingsRoutes.saveIcon(name, upload))
+                } finally {
+                    upload.delete()
+                }
+            }
+            if (method == "DELETE") return writeJson(output, 200, settingsRoutes.resetIcon(name))
+        }
+
+        // Distribution APK (see the `distribution` build type) -- pushed onto the device by
+        // push_distribution.ps1, offered as a download from about.html for sharing the app.
+        if (method == "GET" && path == "/api/distribution") return writeJson(output, 200, settingsRoutes.distributionInfo())
+        if (method == "GET" && path == "/distribution/download") {
+            val file = settingsRoutes.distributionApkFile()
+            return if (!file.isFile) writeText(output, 404, "no distribution APK uploaded yet")
+            else serveDownload(output, file, "application/vnd.android.package-archive", "TheSongsILove.apk")
+        }
+
         // About
         if (method == "GET" && path == "/api/about") {
             return writeJson(
@@ -310,6 +358,21 @@ class SongerizerServer(
         writeText(output, 404, "Not found")
     }
 
+    /** Looks up the currently shared song (if any), clearing the state if it was since deleted. */
+    private fun sharedSongJson(): JSONObject {
+        val id = AppSettings.sharedSongId ?: return JSONObject().put("song", JSONObject.NULL)
+        val song = try {
+            songRoutes.get(id)
+        } catch (_: IllegalArgumentException) {
+            AppSettings.sharedSongId = null
+            return JSONObject().put("song", JSONObject.NULL)
+        }
+        return JSONObject()
+            .put("song", song)
+            .put("sharedAt", AppSettings.sharedSongAt)
+            .put("displayName", AppSettings.displayName)
+    }
+
     private fun bodyJson(req: Request, input: InputStream, output: OutputStream): JSONObject {
         val bytes = readBody(req, input, output)
         if (bytes.isEmpty()) return JSONObject()
@@ -348,6 +411,20 @@ class SongerizerServer(
             append("Content-Type: application/octet-stream\r\n")
             append("Content-Length: ${file.length()}\r\n")
             append("Content-Disposition: attachment; filename=\"${file.name}\"\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(header.toByteArray(Charsets.ISO_8859_1))
+        file.inputStream().use { it.copyTo(output, 64 * 1024) }
+        output.flush()
+    }
+
+    private fun serveDownload(output: OutputStream, file: File, contentType: String, filename: String) {
+        val header = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: ").append(contentType).append("\r\n")
+            append("Content-Length: ${file.length()}\r\n")
+            append("Content-Disposition: attachment; filename=\"$filename\"\r\n")
             append("Cache-Control: no-store\r\n")
             append("Connection: close\r\n\r\n")
         }
@@ -479,6 +556,10 @@ class SongerizerServer(
 
     private fun serveAsset(output: OutputStream, path: String, contentType: String = "text/html; charset=utf-8") {
         writeResponse(output, 200, contentType, asset(path))
+    }
+
+    private fun serveFile(output: OutputStream, file: File, contentType: String) {
+        writeResponse(output, 200, contentType, file.readBytes())
     }
 
     private fun asset(name: String): ByteArray = context.assets.open(name).use { it.readBytes() }

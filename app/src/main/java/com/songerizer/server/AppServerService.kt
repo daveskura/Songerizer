@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.songerizer.MainActivity
 import com.songerizer.R
+import com.songerizer.data.local.AppSettings
 import com.songerizer.data.local.LocalDatabase
 import com.songerizer.data.repository.EinsteinRepository
 import com.songerizer.data.repository.PlaylistRepository
@@ -42,6 +43,7 @@ class AppServerService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        AppSettings.init(applicationContext)
         if (server?.isAlive != true) {
             val localDatabase = LocalDatabase(applicationContext)
             val songRepository = SongRepository(localDatabase)
