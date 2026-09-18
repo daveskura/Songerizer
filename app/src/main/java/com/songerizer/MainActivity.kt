@@ -186,7 +186,7 @@ private enum class MenuOption(
     SIMON("Songbook", R.drawable.menu_simon),
     DYLAN("Write A Song", R.drawable.menu_dylan),
     KASEM("Kasem", R.drawable.menu_kasem),
-    ROCKYOKIE("Rockyokie", R.drawable.menu_rockyokie),
+    ROCKYOKIE("Search YouTube", R.drawable.menu_rockyokie),
     RECORDING_STUDIO("Recording Studio", R.drawable.menu_recording_studio),
     EINSTEIN("Playlist Maker", R.drawable.menu_einstein),
     FHZ("FHz", R.drawable.menu_fhz),
@@ -823,10 +823,10 @@ private fun formatViewCount(viewCount: Long): String {
 }
 
 /**
- * Kasem used to be YouTube search (that job now lives in Rockyokie, which needs a found
+ * Kasem used to be YouTube search (that job now lives in Search YouTube, which needs a found
  * video to seed its save form anyway). Kasem is now a DJ: pick playlists, and it builds a
  * queue from their combined songs and plays it straight through, downloading audio on the
- * fly (same YouTube-search-and-download path Rockyokie/SongDetailScreen use) for any song
+ * fly (same YouTube-search-and-download path Search YouTube/SongDetailScreen use) for any song
  * that doesn't already have a local MP3.
  */
 @Composable
@@ -1475,7 +1475,7 @@ private fun PlaylistManagerScreen(
     LaunchedEffect(Unit) { refresh() }
 
     // Re-embeds every song into song_vectors, one at a time -- mainly for songs saved before
-    // Write A Song/Rockyokie started writing embeddings on save (see SongRepository.upsertSong callers),
+    // Write A Song/Search YouTube started writing embeddings on save (see SongRepository.upsertSong callers),
     // but also doubles as a way to pick up embedding-logic changes without the offline Python script.
     fun rebuildSearchIndex() {
         isRebuildingIndex = true
@@ -2312,7 +2312,7 @@ private fun RockyokieScreen(
     if (youTubeResult == null) {
         Column(modifier = modifier.fillMaxHeight()) {
             Text(
-                text = "Rockyokie — Save from YouTube",
+                text = "Search YouTube",
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(bottom = 8.dp)
@@ -2413,7 +2413,7 @@ private fun RockyokieScreen(
 
     Column(modifier = modifier.fillMaxHeight()) {
         Text(
-            text = "Rockyokie — Save from YouTube",
+            text = "Search YouTube",
             fontSize = 24.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(bottom = 8.dp)
