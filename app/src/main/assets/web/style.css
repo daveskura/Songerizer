@@ -33,9 +33,12 @@ nav.top {
   flex-wrap: wrap; position: sticky; top: 0; z-index: 20;
 }
 nav.top a {
-  color: var(--muted); text-decoration: none; padding: 7px 14px; border-radius: 999px; font-size: 14px;
-  font-weight: 600; display: inline-flex; align-items: center; gap: 6px;
+  color: var(--muted); text-decoration: none; padding: 6px 14px 6px 8px; border-radius: 999px; font-size: 14px;
+  font-weight: 600; display: inline-flex; align-items: center; gap: 8px;
   transition: background .15s ease, color .15s ease;
+}
+nav.top a img.nav-icon {
+  width: 22px; height: 22px; border-radius: 6px; object-fit: cover; display: block;
 }
 nav.top a:hover { background: var(--bg); color: var(--text); }
 nav.top a.active { background: var(--accent); color: #fff; }

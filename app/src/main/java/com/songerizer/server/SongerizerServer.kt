@@ -162,6 +162,9 @@ class SongerizerServer(
         HERO_IMAGE_REGEX.matchEntire(path)?.let { m ->
             if (method == "GET") return serveAsset(output, "web/images/${m.groupValues[1]}.jpg", "image/jpeg")
         }
+        NAV_ICON_REGEX.matchEntire(path)?.let { m ->
+            if (method == "GET") return serveAsset(output, "web/images/icons/${m.groupValues[1]}.png", "image/png")
+        }
 
         // Songs
         SONG_AUDIO_REGEX.matchEntire(path)?.let { m ->
@@ -625,7 +628,8 @@ class SongerizerServer(
         private val PLAYLIST_ID_REGEX = Regex("^/api/playlists/(-?\\d+)$")
         private val PLAYLIST_SONGS_REGEX = Regex("^/api/playlists/(-?\\d+)/songs$")
         private val FREQUENCY_ID_REGEX = Regex("^/api/frequencies/(\\d+)$")
-        private val HERO_IMAGE_REGEX = Regex("^/images/(songs|playlists|fhz)\\.jpg$")
+        private val HERO_IMAGE_REGEX = Regex("^/images/(songs|playlists|fhz|kasem|rockyokie|recording-studio)\\.jpg$")
+        private val NAV_ICON_REGEX = Regex("^/images/icons/([a-z-]+)\\.png$")
         private val ENRICH_ROUTE_REGEX = Regex("^/api/admin/enrich/([a-z-]+)/(start|status|cancel)$")
         private val REEMBED_ROUTE_REGEX = Regex("^/api/songs/reembed/(start|status|cancel)$")
         private val SONG_FETCH_AUDIO_REGEX = Regex("^/api/songs/(\\d+)/fetch-audio$")
