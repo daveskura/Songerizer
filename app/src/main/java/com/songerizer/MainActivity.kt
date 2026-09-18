@@ -185,7 +185,7 @@ private enum class MenuOption(
 ) {
     SIMON("Songbook", R.drawable.menu_simon),
     DYLAN("Write A Song", R.drawable.menu_dylan),
-    KASEM("Kasem", R.drawable.menu_kasem),
+    KASEM("DJ Bees", R.drawable.menu_kasem),
     ROCKYOKIE("Search YouTube", R.drawable.menu_rockyokie),
     RECORDING_STUDIO("Recording Studio", R.drawable.menu_recording_studio),
     EINSTEIN("Playlist Maker", R.drawable.menu_einstein),
@@ -394,8 +394,8 @@ private val ABOUT_ENTRIES = listOf(
             "as an MP3, and carry your musical brainwaves around like you’re in a documentary."
     ),
     AboutEntry(
-        "Kasem",
-        "Kasem is the “content from the internet, but make it usable” wizard. Search on " +
+        "DJ Bees",
+        "DJ Bees is the “content from the internet, but make it usable” wizard. Search on " +
             "YouTube by artist, title, partial lyrics, and more—then convert to MP3 so it can " +
             "live on your mobile device where it belongs."
     ),
@@ -658,7 +658,7 @@ private fun AdminScreen(
                     "over a sample of each song and stores words heard per minute as its own " +
                     "metric -- a coarse, genre-blind signal (handy for flagging rap-heavy or " +
                     "instrumental tracks), not a literal lyric count, and needs Android 13+ " +
-                    "with on-device speech recognition available. It powers Kasem/Playlist Maker's " +
+                    "with on-device speech recognition available. It powers DJ Bees/Playlist Maker's " +
                     "Wordy (top 1/4 by word density) and Less Wordy (bottom 1/4) dynamic " +
                     "playlists. It's slow enough (several seconds per chunk of each song) that " +
                     "a full library can take hours, so it only processes a batch of songs per " +
@@ -823,8 +823,8 @@ private fun formatViewCount(viewCount: Long): String {
 }
 
 /**
- * Kasem used to be YouTube search (that job now lives in Search YouTube, which needs a found
- * video to seed its save form anyway). Kasem is now a DJ: pick playlists, and it builds a
+ * DJ Bees used to be YouTube search (that job now lives in Search YouTube, which needs a found
+ * video to seed its save form anyway). DJ Bees is now a DJ: pick playlists, and it builds a
  * queue from their combined songs and plays it straight through, downloading audio on the
  * fly (same YouTube-search-and-download path Search YouTube/SongDetailScreen use) for any song
  * that doesn't already have a local MP3.
@@ -1061,7 +1061,7 @@ private fun KasemScreen(
     if (queue.isEmpty()) {
         Column(modifier = modifier.fillMaxHeight()) {
             Text(
-                text = "Kasem — DJ",
+                text = "DJ Bees",
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(bottom = 8.dp)
@@ -2278,7 +2278,7 @@ private fun PlaylistPickRow(song: Song, checked: Boolean, onToggle: () -> Unit) 
 }
 
 /**
- * YouTube search now lives here rather than in Kasem (which became the DJ) -- this screen
+ * YouTube search now lives here rather than in DJ Bees (which became the DJ) -- this screen
  * is the only place that needs a found video: it searches, then lets you fill in/edit the
  * title, artist, capo and lyrics before saving the video's audio + those details as a song.
  */
