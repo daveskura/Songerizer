@@ -80,6 +80,50 @@ function renderChordedLyrics(content) {
   }).join("");
 }
 
+// Song-view auto-scroll shared by shared.html and gig.html: touch the lyrics, wait 10s, then the
+// window scrolls ~12px/sec (same as the Android app's SongPerformanceView). Status text goes to
+// the page's #scrollStatus pill; each page wires its own pointerdown -> armAutoScroll().
+const AUTO_SCROLL_COUNTDOWN_SECONDS = 10;
+const AUTO_SCROLL_PX_PER_SEC = 12;
+const AUTO_SCROLL_TICK_MS = 50;
+let scrollTimer = null;
+let scrollRemainder = 0;
+
+function setScrollStatus(text) {
+  const el = $("scrollStatus");
+  if (!el) return;
+  el.textContent = text;
+  el.style.display = text ? "block" : "none";
+}
+
+function stopAutoScroll() {
+  clearInterval(scrollTimer);
+  scrollTimer = null;
+  setScrollStatus("");
+}
+
+function armAutoScroll() {
+  clearInterval(scrollTimer);
+  let secondsLeft = AUTO_SCROLL_COUNTDOWN_SECONDS;
+  setScrollStatus(`Auto-scroll starting in ${secondsLeft}…`);
+  scrollTimer = setInterval(() => {
+    secondsLeft--;
+    if (secondsLeft > 0) { setScrollStatus(`Auto-scroll starting in ${secondsLeft}…`); return; }
+    clearInterval(scrollTimer);
+    setScrollStatus("▶ Auto-scrolling");
+    const pxPerTick = AUTO_SCROLL_PX_PER_SEC * (AUTO_SCROLL_TICK_MS / 1000);
+    scrollRemainder = 0;
+    scrollTimer = setInterval(() => {
+      const maxY = document.documentElement.scrollHeight - window.innerHeight;
+      if (window.scrollY >= maxY - 1) { stopAutoScroll(); return; }
+      // scrollBy drops fractional pixels on some browsers, so accumulate whole pixels.
+      scrollRemainder += pxPerTick;
+      const whole = Math.floor(scrollRemainder);
+      if (whole >= 1) { window.scrollBy(0, whole); scrollRemainder -= whole; }
+    }, AUTO_SCROLL_TICK_MS);
+  }, 1000);
+}
+
 // Fills in the "Shared From <name>" nav label on every page (see shared.html) without having to
 // hand-template the display name into every page's static nav block.
 (async () => {

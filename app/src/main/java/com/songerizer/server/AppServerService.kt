@@ -44,6 +44,7 @@ class AppServerService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         AppSettings.init(applicationContext)
+        val usbOnly = intent?.getBooleanExtra(EXTRA_USB_ONLY, false) ?: false
         if (server?.isAlive != true) {
             val localDatabase = LocalDatabase(applicationContext)
             val songRepository = SongRepository(localDatabase)
@@ -57,12 +58,16 @@ class AppServerService : Service() {
                 playlistRepository = playlistRepository,
                 einsteinRepository = einsteinRepository,
                 savedFrequencyRepository = savedFrequencyRepository,
-                miniLmEmbedder = { miniLmEmbedder }
+                miniLmEmbedder = { miniLmEmbedder },
+                bindAddress = if (usbOnly) "127.0.0.1" else "0.0.0.0"
             )
             try {
                 newServer.start()
                 server = newServer
-                AppServerState.addresses = collectAddresses()
+                AppServerState.usbOnly = usbOnly
+                AppServerState.addresses =
+                    if (usbOnly) listOf("http://localhost:${SongerizerServer.PORT}  (after: adb forward tcp:${SongerizerServer.PORT} tcp:${SongerizerServer.PORT})")
+                    else collectAddresses()
                 AppServerState.isAlive = true
                 AppServerState.lastError = null
             } catch (e: Exception) {
@@ -135,8 +140,13 @@ class AppServerService : Service() {
         private const val NOTIFICATION_ID = 4201
         private const val CHANNEL_ID = "songerizer_server"
 
-        fun start(context: Context) {
-            ContextCompat.startForegroundService(context, Intent(context, AppServerService::class.java))
+        private const val EXTRA_USB_ONLY = "usb_only"
+
+        fun start(context: Context, usbOnly: Boolean = false) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, AppServerService::class.java).putExtra(EXTRA_USB_ONLY, usbOnly)
+            )
         }
 
         fun stop(context: Context) {

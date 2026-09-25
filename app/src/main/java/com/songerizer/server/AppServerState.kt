@@ -14,4 +14,8 @@ object AppServerState {
 
     @Volatile
     var lastError: String? = null
+
+    /** true = bind loopback only (reach it via `adb forward`); false = bind all interfaces. */
+    @Volatile
+    var usbOnly: Boolean = false
 }

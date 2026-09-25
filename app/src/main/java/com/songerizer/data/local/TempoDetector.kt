@@ -10,8 +10,7 @@ import kotlin.math.sqrt
 
 /**
  * Rough on-device BPM estimate, stored as its own standalone song metric (tempo_bpm) -- not
- * currently used by any of Kasem/Einstein's dynamic playlists (see DynamicPlaylists, whose
- * "Wordy"/"Less Wordy" playlists are driven by word density instead). Decodes up to
+ * currently used by any of Kasem/Einstein's dynamic playlists (see DynamicPlaylists). Decodes up to
  * [MAX_ANALYSIS_SECONDS] of the mp3 with the same MediaExtractor/MediaCodec loop as
  * findPeakAmplitude/boostAudioGain (MainActivity.kt), downmixes to mono, reduces that to a
  * coarse energy-onset envelope, and autocorrelates the envelope to find its dominant beat period.

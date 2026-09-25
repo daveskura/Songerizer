@@ -13,6 +13,7 @@
   <a href="/" class="active"><img class="nav-icon" src="/images/icons/songbook.png" alt="">Songbook</a>
   <a href="/playlists.html"><img class="nav-icon" src="/images/icons/playlists.png" alt="">Playlist Maker</a>
   <a href="/kasem.html"><img class="nav-icon" src="/images/icons/kasem.png" alt="">DJ Bees</a>
+  <a href="/gig.html"><img class="nav-icon" src="/images/icons/gig.png" alt="">The Gig</a>
   <a href="/rockyokie.html"><img class="nav-icon" src="/images/icons/rockyokie.png" alt="">Search YouTube</a>
   <a href="/recording-studio.html"><img class="nav-icon" src="/images/icons/recording-studio.png" alt="">Studio</a>
   <a href="/fhz.html"><img class="nav-icon" src="/images/icons/fhz.png" alt="">FHz</a>
@@ -130,6 +131,25 @@ async function saveEdit() {
   }
 }
 
+async function askAiForLyrics(provider, btnId, label) {
+  const title = $("editTitle").value.trim();
+  if (!title) { $("editMsg").textContent = "Enter a title first."; return; }
+  $(btnId).disabled = true;
+  $("editMsg").textContent = "";
+  try {
+    const result = await fetchJson("/api/" + provider + "/lyrics", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, artist: $("editArtist").value.trim() })
+    });
+    if (result.ok) $("editContent").value = result.content;
+    else $("editMsg").textContent = label + " request failed: " + result.message;
+  } catch (e) {
+    $("editMsg").textContent = label + " request failed: " + e.message;
+  } finally {
+    $(btnId).disabled = false;
+  }
+}
+
 async function deleteEditingSong() {
   if (!editing || !editing.id) return;
   if (!confirm(`This permanently deletes "${editing.originalTitle}". This can't be undone.`)) return;
@@ -170,11 +190,13 @@ function renderDetail() {
       <textarea id="editContent" placeholder="Lyrics / Chords" style="min-height:220px">${escapeHtml(e.content)}</textarea>
       <div class="msg err" id="editMsg" style="margin:8px 0"></div>
       <div class="row">
+        <button id="askGeminiBtn" class="secondary">✨ Ask Gemini for lyrics & chords</button>
         <button id="saveBtn">💾 ${e.id ? "Update" : "Save"}</button>
         <button id="cancelBtn" class="secondary">Cancel</button>
         ${e.id ? `<button id="deleteBtn" class="danger">🗑 Delete</button>` : ""}
       </div>
     `;
+    $("askGeminiBtn").onclick = () => askAiForLyrics("gemini", "askGeminiBtn", "Gemini");
     $("saveBtn").onclick = () => saveEdit();
     $("cancelBtn").onclick = () => cancelEdit();
     if (e.id) $("deleteBtn").onclick = () => deleteEditingSong();

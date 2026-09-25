@@ -22,6 +22,7 @@
   <a href="/"><img class="nav-icon" src="/images/icons/songbook.png" alt="">Songbook</a>
   <a href="/playlists.html"><img class="nav-icon" src="/images/icons/playlists.png" alt="">Playlist Maker</a>
   <a href="/kasem.html"><img class="nav-icon" src="/images/icons/kasem.png" alt="">DJ Bees</a>
+  <a href="/gig.html"><img class="nav-icon" src="/images/icons/gig.png" alt="">The Gig</a>
   <a href="/rockyokie.html"><img class="nav-icon" src="/images/icons/rockyokie.png" alt="">Search YouTube</a>
   <a href="/recording-studio.html"><img class="nav-icon" src="/images/icons/recording-studio.png" alt="">Studio</a>
   <a href="/fhz.html"><img class="nav-icon" src="/images/icons/fhz.png" alt="">FHz</a>
@@ -117,8 +118,7 @@
       (words/min) runs on-device speech recognition over a sample of each song and stores words
       heard per minute as its own metric &mdash; a coarse, genre-blind signal (handy for flagging
       rap-heavy or instrumental tracks), not a literal lyric count, and needs Android 13+ with
-      on-device speech recognition available. It powers DJ Bees/Playlist Maker's Wordy (top 1/4 by word
-      density) and Less Wordy (bottom 1/4) dynamic playlists. It's slow enough (several seconds
+      on-device speech recognition available. It's slow enough (several seconds
       per chunk of each song) that a full library can take hours, so it only processes a small
       batch of songs per click &mdash; set how many below, and click it again later to keep
       going. These can take a while for a big library; a button stays disabled while its own
@@ -565,7 +565,7 @@ loadBackupInfo();
 // --- Settings ---------------------------------------------------------
 
 const ICONS = [
-  ["songbook", "Songbook"], ["dylan", "Write A Song"], ["kasem", "DJ Bees"],
+  ["songbook", "Songbook"], ["dylan", "Write A Song"], ["kasem", "DJ Bees"], ["gig", "The Gig"],
   ["rockyokie", "Search YouTube"], ["recording-studio", "Recording Studio"],
   ["playlists", "Playlist Maker"], ["fhz", "FHz"], ["about", "About"], ["shared", "Shared"]
 ];

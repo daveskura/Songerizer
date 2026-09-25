@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -49,6 +50,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -77,6 +79,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -95,6 +98,7 @@ import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -104,6 +108,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -126,6 +131,7 @@ import com.songerizer.data.model.Playlist
 import com.songerizer.data.model.SavedFrequency
 import com.songerizer.data.model.Song
 import com.songerizer.data.remote.ClaudeClient
+import com.songerizer.data.remote.GeminiClient
 import com.songerizer.data.remote.YouTubeSearchResult
 import com.songerizer.data.remote.downloadYouTubeAudio
 import com.songerizer.data.remote.searchYouTube
@@ -197,6 +203,7 @@ private enum class MenuOption(
     SIMON("Songbook", R.drawable.menu_simon, iconKey = "songbook"),
     DYLAN("Write A Song", R.drawable.menu_dylan, iconKey = "dylan"),
     KASEM("DJ Bees", R.drawable.menu_kasem, iconKey = "kasem"),
+    GIG("The Gig", R.drawable.menu_gig, iconKey = "gig"),
     ROCKYOKIE("Search YouTube", R.drawable.menu_rockyokie, iconKey = "rockyokie"),
     RECORDING_STUDIO("Recording Studio", R.drawable.menu_recording_studio, iconKey = "recording-studio"),
     EINSTEIN("Playlist Maker", R.drawable.menu_einstein, iconKey = "playlists"),
@@ -262,6 +269,14 @@ fun SongerizerApp(
         MenuOption.KASEM -> KasemScreen(
             songRepository = songRepository,
             playlistRepository = playlistRepository,
+            onBack = { currentScreen = null },
+            modifier = modifier
+        )
+        MenuOption.GIG -> GigScreen(
+            songRepository = songRepository,
+            playlistRepository = playlistRepository,
+            einsteinRepository = einsteinRepository,
+            miniLmEmbedder = miniLmEmbedder,
             onBack = { currentScreen = null },
             modifier = modifier
         )
@@ -428,6 +443,12 @@ private val ABOUT_ENTRIES = listOf(
             "live on your mobile device where it belongs."
     ),
     AboutEntry(
+        "The Gig",
+        "The Gig is for when you're the one playing. Pick a playlist as your set list and step " +
+            "through it song by song—lyrics and chords up front, auto-scroll on a tap, and the " +
+            "screen stays awake so it doesn't go dark mid-verse."
+    ),
+    AboutEntry(
         "FHz",
         "FHz plays a plain sine-wave tone at any frequency you type in, fractions of a Hz " +
             "included. Test one on demand, or queue up several and let it step through them " +
@@ -525,6 +546,7 @@ private fun AdminScreen(
     var serverAddresses by remember { mutableStateOf(AppServerState.addresses) }
     var error by remember { mutableStateOf<String?>(AppServerState.lastError) }
     var showServer by remember { mutableStateOf(false) }
+    var usbOnly by remember { mutableStateOf(AppServerState.usbOnly) }
 
     var sql by rememberSaveable { mutableStateOf("SELECT * FROM songs LIMIT 20") }
     var outcome by remember { mutableStateOf<SqlOutcome?>(null) }
@@ -627,10 +649,27 @@ private fun AdminScreen(
                 text = "Serves the whole app (browse/play/search/playlists/FHz, plus this Admin " +
                     "console) to a browser on another device -- same WiFi, or over Tailscale " +
                     "from anywhere. No TLS here, so only run it on a trusted network or an " +
-                    "already-encrypted overlay like Tailscale.",
+                    "already-encrypted overlay like Tailscale. Choose \"USB only\" for a device " +
+                    "with no network: the server listens on loopback and you reach it with " +
+                    "`adb forward tcp:8080 tcp:8080`.",
                 fontSize = 12.sp,
                 modifier = Modifier.padding(bottom = 8.dp)
             )
+            Row(modifier = Modifier.padding(bottom = 8.dp)) {
+                FilterChip(
+                    selected = !usbOnly,
+                    onClick = { usbOnly = false },
+                    enabled = !running,
+                    label = { Text("WiFi / network") }
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                FilterChip(
+                    selected = usbOnly,
+                    onClick = { usbOnly = true },
+                    enabled = !running,
+                    label = { Text("USB only (adb forward)") }
+                )
+            }
             Text(
                 text = if (running) "● Server running" else "○ Server stopped",
                 color = if (running) Color(0xFF43A047) else Color.Gray,
@@ -648,13 +687,24 @@ private fun AdminScreen(
                         modifier = Modifier.padding(top = 4.dp)
                     )
                     serverAddresses.forEach { address ->
-                        SelectionContainer {
-                            Text(
-                                text = address,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(vertical = 1.dp)
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SelectionContainer(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = address,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(vertical = 1.dp)
+                                )
+                            }
+                            TextButton(onClick = {
+                                val sharedUrl = "$address/shared.html"
+                                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                    as android.content.ClipboardManager
+                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Shared song URL", sharedUrl))
+                                android.widget.Toast.makeText(context, "Copied $sharedUrl", android.widget.Toast.LENGTH_SHORT).show()
+                            }) {
+                                Text("Copy URL", fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -759,9 +809,7 @@ private fun AdminScreen(
                     "over a sample of each song and stores words heard per minute as its own " +
                     "metric -- a coarse, genre-blind signal (handy for flagging rap-heavy or " +
                     "instrumental tracks), not a literal lyric count, and needs Android 13+ " +
-                    "with on-device speech recognition available. It powers DJ Bees/Playlist Maker's " +
-                    "Wordy (top 1/4 by word density) and Less Wordy (bottom 1/4) dynamic " +
-                    "playlists. It's slow enough (several seconds per chunk of each song) that " +
+                    "with on-device speech recognition available. It's slow enough (several seconds per chunk of each song) that " +
                     "a full library can take hours, so it only processes a batch of songs per " +
                     "tap -- set how many below, and tap again later to keep going.",
                 fontSize = 12.sp,
@@ -832,7 +880,7 @@ private fun AdminScreen(
                 } else {
                     IconAction(glyph = "▶", description = "Start server") {
                         try {
-                            AppServerService.start(context)
+                            AppServerService.start(context, usbOnly)
                             running = true
                             error = null
                             showServer = true
@@ -1169,43 +1217,12 @@ private fun KasemScreen(
             )
             Text("Pick a playlist to play.", fontSize = 16.sp, modifier = Modifier.padding(bottom = 8.dp))
 
-            if (isLoadingPlaylists) {
-                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator()
-                        Text("Loading playlists…", fontSize = 16.sp, modifier = Modifier.padding(top = 12.dp))
-                    }
-                }
-            } else {
-                LazyColumn(modifier = Modifier.weight(1f)) {
-                    items(playlists, key = { it.id }) { playlist ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { startDj(playlist) }
-                                .padding(vertical = 4.dp, horizontal = 4.dp)
-                        ) {
-                            Column {
-                                Text(text = playlist.name, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                                Text(
-                                    text = if (playlist.songCount == 1) "1 song" else "${playlist.songCount} songs",
-                                    fontSize = 14.sp
-                                )
-                            }
-                        }
-                    }
-                    if (playlists.none { !it.isDynamic }) {
-                        item {
-                            Text(
-                                "No saved playlists yet — build one in Playlist Maker, or just play a dynamic list above.",
-                                fontSize = 16.sp,
-                                modifier = Modifier.padding(vertical = 8.dp)
-                            )
-                        }
-                    }
-                }
-            }
+            PlaylistPickerList(
+                playlists = playlists,
+                isLoading = isLoadingPlaylists,
+                onPick = { startDj(it) },
+                modifier = Modifier.weight(1f)
+            )
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1296,6 +1313,272 @@ private fun KasemScreen(
         }
 
         BottomActionBar(onBack = { backToPlaylists() }, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+/** The tap-a-playlist list shared by DJ Bees and The Gig, including its loading/empty states. */
+@Composable
+private fun PlaylistPickerList(
+    playlists: List<Playlist>,
+    isLoading: Boolean,
+    onPick: (Playlist) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (isLoading) {
+        Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator()
+                Text("Loading playlists…", fontSize = 16.sp, modifier = Modifier.padding(top = 12.dp))
+            }
+        }
+        return
+    }
+    LazyColumn(modifier = modifier) {
+        items(playlists, key = { it.id }) { playlist ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onPick(playlist) }
+                    .padding(vertical = 4.dp, horizontal = 4.dp)
+            ) {
+                Column {
+                    Text(text = playlist.name, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (playlist.songCount == 1) "1 song" else "${playlist.songCount} songs",
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        }
+        if (playlists.none { !it.isDynamic }) {
+            item {
+                Text(
+                    "No saved playlists yet — build one in Playlist Maker, or just pick a dynamic list above.",
+                    fontSize = 16.sp,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The Gig: DJ Bees' playlist picker, but for performing yourself instead of listening. Pick a
+ * playlist as the set list and it steps through the songs one at a time in Songbook's song view
+ * (SongPerformanceView -- chords over lyrics, touch-to-start auto-scroll), with Prev/Next and a
+ * set-list overlay to jump around, plus a quick in-place edit (SongQuickEditor) for fixing a
+ * song mid-set. No audio here; the screen is kept awake while a set is up.
+ */
+@Composable
+private fun GigScreen(
+    songRepository: SongRepository,
+    playlistRepository: PlaylistRepository,
+    einsteinRepository: EinsteinRepository,
+    miniLmEmbedder: () -> MiniLmEmbedder,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    var isLoadingPlaylists by remember { mutableStateOf(true) }
+    // Needed to resolve dynamic playlists' membership (same as DJ Bees).
+    var allSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
+    // Off by default -- unlike DJ Bees, a set list's order is usually deliberate.
+    var shuffle by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    var setName by remember { mutableStateOf<String?>(null) }
+    var setList by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var setIndex by remember { mutableStateOf(0) }
+    var showSetList by remember { mutableStateOf(false) }
+    var isEditing by remember { mutableStateOf(false) }
+    // One-line confirmation under the song ("Saved." / "Shared …"), cleared on moving to another song.
+    var editMessage by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        val songs = songRepository.getAllSongs("title COLLATE NOCASE")
+        allSongs = songs
+        playlists = DynamicPlaylists.getAll(context, songs) + playlistRepository.getAllPlaylists()
+        isLoadingPlaylists = false
+    }
+
+    fun startGig(playlist: Playlist) {
+        scope.launch {
+            val songs = if (DynamicPlaylists.isDynamic(playlist.id)) {
+                DynamicPlaylists.songsFor(playlist.id, context, allSongs)
+            } else {
+                playlistRepository.getSongsForPlaylist(playlist.id)
+            }
+            if (songs.isEmpty()) {
+                statusMessage = "That playlist has no songs."
+                return@launch
+            }
+            statusMessage = null
+            setIndex = 0
+            showSetList = false
+            setName = playlist.name
+            setList = if (shuffle) songs.shuffled() else songs
+        }
+    }
+
+    fun backToPlaylists() {
+        setList = emptyList()
+        setIndex = 0
+        showSetList = false
+        setName = null
+    }
+
+    if (setList.isEmpty()) {
+        Column(modifier = modifier.fillMaxHeight()) {
+            Text(
+                text = "The Gig",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            Text("Pick a playlist to perform.", fontSize = 16.sp, modifier = Modifier.padding(bottom = 8.dp))
+
+            PlaylistPickerList(
+                playlists = playlists,
+                isLoading = isLoadingPlaylists,
+                onPick = { startGig(it) },
+                modifier = Modifier.weight(1f)
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clickable { shuffle = !shuffle }
+                    .padding(bottom = 8.dp)
+            ) {
+                Checkbox(checked = shuffle, onCheckedChange = null)
+                Text("Shuffle", fontSize = 16.sp)
+            }
+
+            statusMessage?.let {
+                Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
+            }
+
+            BottomActionBar(onBack = onBack)
+        }
+        return
+    }
+
+    // Don't let the screen time out mid-song while a set is up.
+    val view = LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+
+    val currentSong = setList[setIndex]
+    // Counts as viewing it, same as opening it from Songbook -- keeps Songbook's
+    // recently-viewed / never-viewed sorts honest.
+    LaunchedEffect(currentSong.id) {
+        songRepository.updateLastViewed(currentSong.title)
+    }
+
+    fun goTo(index: Int) {
+        if (index in setList.indices) setIndex = index
+        showSetList = false
+        editMessage = null
+    }
+
+    // Swap the edited copy into the set in place so the view shows it immediately, without
+    // reloading the playlist (which would lose a shuffled order).
+    fun finishEditing(updated: Song?) {
+        isEditing = false
+        if (updated != null) {
+            setList = setList.toMutableList().also { it[setIndex] = updated }
+            editMessage = "Saved."
+        }
+    }
+
+    Column(modifier = modifier.fillMaxHeight()) {
+        Text(
+            text = "${setName.orEmpty()}  •  ${setIndex + 1}/${setList.size}",
+            fontSize = 14.sp,
+            color = Color.Gray,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+
+        if (isEditing) {
+            SongQuickEditor(
+                song = currentSong,
+                songRepository = songRepository,
+                einsteinRepository = einsteinRepository,
+                miniLmEmbedder = miniLmEmbedder,
+                onDone = { finishEditing(it) },
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            )
+            return@Column
+        }
+
+        if (showSetList) {
+            Text(
+                text = "Set List",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            LazyColumn(modifier = Modifier.weight(1f)) {
+                itemsIndexed(setList) { index, song ->
+                    Text(
+                        text = "${index + 1}. ${song.title}",
+                        fontSize = 18.sp,
+                        fontWeight = if (index == setIndex) FontWeight.Bold else FontWeight.Normal,
+                        color = if (index == setIndex) Color(0xFF64B5F6) else Color.Unspecified,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { goTo(index) }
+                            .padding(vertical = 8.dp, horizontal = 4.dp)
+                    )
+                    HorizontalDivider()
+                }
+            }
+        } else {
+            SongPerformanceView(song = currentSong, modifier = Modifier.weight(1f).fillMaxWidth())
+            setList.getOrNull(setIndex + 1)?.let { next ->
+                Text(
+                    text = "Next: ${next.title}",
+                    fontSize = 14.sp,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            editMessage?.let {
+                Text(text = it, color = Color(0xFF64B5F6), fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+            }
+        }
+
+        BottomActionBar(
+            onBack = { if (showSetList) showSetList = false else backToPlaylists() },
+            modifier = Modifier.padding(top = 8.dp),
+            singleLine = true,
+            actions = listOf(
+                IconAction("⏮", "Previous song", enabled = setIndex > 0) { goTo(setIndex - 1) },
+                IconAction(
+                    glyph = "☰",
+                    description = "Set list",
+                    containerColor = if (showSetList) Color(0xFF1E88E5) else null
+                ) { showSetList = !showSetList },
+                IconAction("⏭", "Next song", enabled = setIndex < setList.size - 1) { goTo(setIndex + 1) },
+                IconAction("✏", "Edit song", enabled = !showSetList) {
+                    editMessage = null
+                    isEditing = true
+                },
+                IconAction("📤", "Share to web", enabled = !showSetList) {
+                    AppSettings.sharedSongId = currentSong.id
+                    editMessage = "Shared \"${currentSong.title}\" — open Shared from a browser to view it."
+                }
+            )
+        )
     }
 }
 
@@ -2494,21 +2777,21 @@ private fun RockyokieScreen(
     var capo by remember(youTubeResult) { mutableStateOf("") }
     var content by remember(youTubeResult) { mutableStateOf("") }
     var isSaving by remember { mutableStateOf(false) }
-    var isAskingClaude by remember { mutableStateOf(false) }
+    var isAskingGemini by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
-    fun fetchLyricsFromClaude() {
+    fun fetchLyricsFromGemini() {
         if (title.isBlank()) {
             statusMessage = "Enter a title first."
             return
         }
-        isAskingClaude = true
+        isAskingGemini = true
         statusMessage = null
         scope.launch {
-            fetchLyricsAndChordsFromClaude(title, artist)
+            fetchLyricsAndChordsFromGemini(title, artist)
                 .onSuccess { content = it }
-                .onFailure { statusMessage = "Claude request failed: ${it.message}" }
-            isAskingClaude = false
+                .onFailure { statusMessage = "Gemini request failed: ${it.message}" }
+            isAskingGemini = false
         }
     }
 
@@ -2562,10 +2845,10 @@ private fun RockyokieScreen(
             add(
                 IconAction(
                     glyph = "✨",
-                    description = "Ask Claude for lyrics & chords",
-                    enabled = !isAskingClaude,
-                    isLoading = isAskingClaude
-                ) { fetchLyricsFromClaude() }
+                    description = "Ask Gemini for lyrics & chords",
+                    enabled = !isAskingGemini,
+                    isLoading = isAskingGemini
+                ) { fetchLyricsFromGemini() }
             )
             add(
                 IconAction(
@@ -2677,23 +2960,23 @@ private fun DylanScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showChordProgressions by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
-    var isAskingClaude by remember { mutableStateOf(false) }
+    var isAskingGemini by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var isDeleting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    fun fetchLyricsFromClaude() {
+    fun fetchLyricsFromGemini() {
         if (title.isBlank()) {
             statusMessage = "Enter a title first."
             return
         }
-        isAskingClaude = true
+        isAskingGemini = true
         statusMessage = null
         scope.launch {
-            fetchLyricsAndChordsFromClaude(title, artist)
+            fetchLyricsAndChordsFromGemini(title, artist)
                 .onSuccess { content = it }
-                .onFailure { statusMessage = "Claude request failed: ${it.message}" }
-            isAskingClaude = false
+                .onFailure { statusMessage = "Gemini request failed: ${it.message}" }
+            isAskingGemini = false
         }
     }
 
@@ -2800,10 +3083,10 @@ private fun DylanScreen(
             add(
                 IconAction(
                     glyph = "✨",
-                    description = "Ask Claude for lyrics & chords",
-                    enabled = !isAskingClaude,
-                    isLoading = isAskingClaude
-                ) { fetchLyricsFromClaude() }
+                    description = "Ask Gemini for lyrics & chords",
+                    enabled = !isAskingGemini,
+                    isLoading = isAskingGemini
+                ) { fetchLyricsFromGemini() }
             )
             add(
                 IconAction(
@@ -2822,30 +3105,17 @@ private fun DylanScreen(
                     isSaving = true
                     scope.launch {
                         try {
-                            val songId = songRepository.upsertSong(
-                                originalTitle = originalTitle,
+                            saveSongWithEmbedding(
+                                songRepository = songRepository,
+                                einsteinRepository = einsteinRepository,
+                                miniLmEmbedder = miniLmEmbedder,
+                                original = songToEdit,
                                 title = title,
                                 artist = artist,
                                 capo = capo,
                                 content = content,
                                 rank = rank
                             )
-                            val embedding = withContext(Dispatchers.Default) {
-                                miniLmEmbedder().embedSong(
-                                    title = title,
-                                    artist = artist,
-                                    songKey = songToEdit?.songKey,
-                                    capo = capo,
-                                    content = content,
-                                    genre = songToEdit?.genre,
-                                    album = songToEdit?.album,
-                                    year = songToEdit?.year,
-                                    composer = songToEdit?.composer,
-                                    albumArtist = songToEdit?.albumArtist,
-                                    durationMs = songToEdit?.durationMs
-                                )
-                            }
-                            einsteinRepository.upsertEmbedding(songId, embedding)
                             if (originalTitle == null) {
                                 title = ""
                                 capo = ""
@@ -2893,6 +3163,154 @@ private fun DylanScreen(
     }
 }
 
+/**
+ * Upserts a song row (renaming it if [title] differs from [original]'s) and refreshes its
+ * semantic-search embedding so Songbook search reflects the edit. Shared by Write A Song and
+ * The Gig's quick edit. Returns the song's id.
+ */
+private suspend fun saveSongWithEmbedding(
+    songRepository: SongRepository,
+    einsteinRepository: EinsteinRepository,
+    miniLmEmbedder: () -> MiniLmEmbedder,
+    original: Song?,
+    title: String,
+    artist: String,
+    capo: String,
+    content: String,
+    rank: String
+): Int {
+    val songId = songRepository.upsertSong(
+        originalTitle = original?.title,
+        title = title,
+        artist = artist,
+        capo = capo,
+        content = content,
+        rank = rank
+    )
+    val embedding = withContext(Dispatchers.Default) {
+        miniLmEmbedder().embedSong(
+            title = title,
+            artist = artist,
+            songKey = original?.songKey,
+            capo = capo,
+            content = content,
+            genre = original?.genre,
+            album = original?.album,
+            year = original?.year,
+            composer = original?.composer,
+            albumArtist = original?.albumArtist,
+            durationMs = original?.durationMs
+        )
+    }
+    einsteinRepository.upsertEmbedding(songId, embedding)
+    return songId
+}
+
+/**
+ * The Gig's in-place edit form: the same fields as Write A Song's edit mode, minus its
+ * extras (delete, Gemini, chord progressions), for fixing a chord or a line mid-set without
+ * leaving the set list. [onDone] gets the updated song on save, or null on cancel.
+ */
+@Composable
+private fun SongQuickEditor(
+    song: Song,
+    songRepository: SongRepository,
+    einsteinRepository: EinsteinRepository,
+    miniLmEmbedder: () -> MiniLmEmbedder,
+    onDone: (Song?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var title by remember(song.id) { mutableStateOf(song.title) }
+    var artist by remember(song.id) { mutableStateOf(song.artist) }
+    var capo by remember(song.id) { mutableStateOf(song.capo) }
+    var rank by remember(song.id) { mutableStateOf(song.rank) }
+    var content by remember(song.id) { mutableStateOf(song.content) }
+    var isSaving by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun save() {
+        isSaving = true
+        statusMessage = null
+        scope.launch {
+            try {
+                saveSongWithEmbedding(
+                    songRepository = songRepository,
+                    einsteinRepository = einsteinRepository,
+                    miniLmEmbedder = miniLmEmbedder,
+                    original = song,
+                    title = title,
+                    artist = artist,
+                    capo = capo,
+                    content = content,
+                    rank = rank
+                )
+                onDone(song.copy(title = title, artist = artist, capo = capo, content = content, rank = rank))
+            } catch (e: Exception) {
+                statusMessage = "Save failed: ${e.message}"
+            } finally {
+                isSaving = false
+            }
+        }
+    }
+
+    Column(modifier = modifier) {
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it },
+            label = { Text("Title") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+        )
+        Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+            OutlinedTextField(
+                value = artist,
+                onValueChange = { artist = it },
+                label = { Text("Artist") },
+                singleLine = true,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
+            OutlinedTextField(
+                value = capo,
+                onValueChange = { capo = it },
+                label = { Text("Capo") },
+                singleLine = true,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
+            OutlinedTextField(
+                value = rank,
+                onValueChange = { rank = it },
+                label = { Text("Rank") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        OutlinedTextField(
+            value = content,
+            onValueChange = { content = it },
+            label = { Text("Lyrics / Chords") },
+            modifier = Modifier.fillMaxWidth().weight(1f).padding(bottom = 8.dp)
+        )
+
+        statusMessage?.let {
+            Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
+        }
+
+        BottomActionBar(
+            onBack = { onDone(null) },
+            backLabel = "Cancel",
+            actions = listOf(
+                IconAction(
+                    glyph = "💾",
+                    description = "Save",
+                    enabled = title.isNotBlank() && !isSaving,
+                    isLoading = isSaving
+                ) { save() }
+            )
+        )
+    }
+}
+
 internal suspend fun fetchLyricsAndChordsFromClaude(title: String, artist: String): Result<String> {
     val prompt = buildString {
         append("Give me the full lyrics and guitar chords for the song \"")
@@ -2906,6 +3324,19 @@ internal suspend fun fetchLyricsAndChordsFromClaude(title: String, artist: Strin
     return ClaudeClient.generateContent(prompt).map { it.trim() }
 }
 
+internal suspend fun fetchLyricsAndChordsFromGemini(title: String, artist: String): Result<String> {
+    val prompt = buildString {
+        append("Give me the full lyrics and guitar chords for the song \"")
+        append(title)
+        append("\"")
+        if (artist.isNotBlank()) append(" by $artist")
+        append(". Put each chord in square brackets immediately before the lyric syllable it's ")
+        append("played on, e.g. \"[G]Well it's a [D]long way from...\". Reply with only the ")
+        append("lyrics and chords -- no commentary, headers, or explanation.")
+    }
+    return GeminiClient.generateContent(prompt).map { it.trim() }
+}
+
 private data class IconAction(
     val glyph: String,
     val description: String,
@@ -2916,7 +3347,11 @@ private data class IconAction(
 )
 
 @Composable
-private fun IconActionButton(action: IconAction) {
+private fun IconActionButton(
+    action: IconAction,
+    // Overridable so BottomActionBar's single-line mode can let the icons share the row's width.
+    sizeModifier: Modifier = Modifier.size(width = 52.dp, height = 44.dp)
+) {
     val contentColor = if (action.containerColor != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
         onClick = action.onClick,
@@ -2924,8 +3359,7 @@ private fun IconActionButton(action: IconAction) {
         shape = RoundedCornerShape(8.dp),
         tonalElevation = 2.dp,
         color = action.containerColor ?: MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier
-            .size(width = 52.dp, height = 44.dp)
+        modifier = sizeModifier
             .alpha(if (action.enabled) 1f else 0.4f)
             .semantics { contentDescription = if (action.isLoading) "${action.description} (working)" else action.description }
     ) {
@@ -2953,6 +3387,10 @@ private fun IconActionButton(action: IconAction) {
  * bottom-left, followed by any screen-specific actions as compact icon buttons. Routing every
  * screen through this is what keeps those rows looking and behaving the same everywhere -- the
  * only text button is Back; everything else is an icon.
+ *
+ * [singleLine] keeps everything on one row instead of wrapping: Back gets tighter padding and
+ * the icons split the remaining width evenly (shrinking below their usual 52dp if needed), for
+ * screens like The Gig where a second row would eat into the lyrics on a small phone.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -2960,8 +3398,22 @@ private fun BottomActionBar(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     backLabel: String = "Back",
-    actions: List<IconAction> = emptyList()
+    actions: List<IconAction> = emptyList(),
+    singleLine: Boolean = false
 ) {
+    if (singleLine) {
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(onClick = onBack, contentPadding = PaddingValues(horizontal = 12.dp)) { Text(backLabel) }
+            actions.forEach { action ->
+                IconActionButton(action, sizeModifier = Modifier.weight(1f, fill = false).widthIn(max = 52.dp).fillMaxWidth().height(44.dp))
+            }
+        }
+        return
+    }
     FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3192,6 +3644,97 @@ private const val AUTO_SCROLL_COUNTDOWN_SECONDS = 10
 
 private enum class ScrollMode { IDLE, COUNTDOWN, SCROLLING }
 
+/**
+ * The read-it-while-you-play part of a song: title, artist/key/capo/tempo line, and the
+ * chord-annotated lyrics with touch-to-start auto-scroll. Shared by Songbook's SongDetailScreen
+ * and The Gig so a song reads exactly the same in both.
+ */
+@Composable
+private fun SongPerformanceView(song: Song, modifier: Modifier = Modifier) {
+    // Keyed on song.id so moving to another song (The Gig's Prev/Next) starts back at the top
+    // with auto-scroll idle, rather than inheriting the previous song's scroll position.
+    key(song.id) {
+        val scrollState = rememberScrollState()
+        var scrollMode by remember { mutableStateOf(ScrollMode.IDLE) }
+        var countdownSeconds by remember { mutableStateOf(0) }
+        // Incremented on every touch of the lyrics area; restarting the LaunchedEffect below
+        // so any touch (tap or drag-to-reposition) restarts the countdown from scratch.
+        var touchCount by remember { mutableStateOf(0) }
+        val density = LocalDensity.current
+
+        LaunchedEffect(touchCount) {
+            if (touchCount == 0) return@LaunchedEffect
+
+            scrollMode = ScrollMode.COUNTDOWN
+            for (secondsLeft in AUTO_SCROLL_COUNTDOWN_SECONDS downTo 1) {
+                countdownSeconds = secondsLeft
+                delay(1000)
+            }
+
+            scrollMode = ScrollMode.SCROLLING
+            val pixelsPerTick = with(density) { AUTO_SCROLL_DP_PER_SEC.dp.toPx() } * (AUTO_SCROLL_TICK_MS / 1000f)
+            while (true) {
+                delay(AUTO_SCROLL_TICK_MS)
+                if (scrollState.value >= scrollState.maxValue) break
+                scrollState.scrollBy(pixelsPerTick)
+            }
+            scrollMode = ScrollMode.IDLE
+        }
+
+        Column(modifier = modifier) {
+            Text(text = song.title, fontSize = 24.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 4.dp))
+            Text(
+                text = "${song.artist}  •  Key: ${song.songKey}  •  Capo: ${song.capo}" +
+                    (song.tempoBpm?.let { "  •  Tempo: ${it.roundToInt()} BPM" } ?: ""),
+                fontSize = 16.sp,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            when (scrollMode) {
+                ScrollMode.COUNTDOWN -> Text(
+                    text = "Auto-scroll starting in $countdownSeconds…",
+                    color = Color(0xFF64B5F6),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+                ScrollMode.SCROLLING -> Text(
+                    text = "▶ Auto-scrolling",
+                    color = Color(0xFF64B5F6),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+                ScrollMode.IDLE -> {}
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            // Observe the down event at the Initial pass so we detect every touch
+                            // (including the start of a manual drag-to-reposition) without
+                            // consuming it or interfering with the scrollable's own gesture handling.
+                            awaitFirstDown(pass = PointerEventPass.Initial)
+                            touchCount++
+                        }
+                    }
+                    .padding(top = 4.dp)
+            ) {
+                song.content.lines().forEach { rawLine ->
+                    if (rawLine.contains(Regex("""\[[^]]+]"""))) {
+                        ChordLine(rawLine)
+                    } else {
+                        val line = normalizeWhitespace(rawLine).trim()
+                        Text(text = line.ifEmpty { " " }, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun SongDetailScreen(
     song: Song,
@@ -3200,13 +3743,6 @@ fun SongDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val scrollState = rememberScrollState()
-    var scrollMode by remember { mutableStateOf(ScrollMode.IDLE) }
-    var countdownSeconds by remember { mutableStateOf(0) }
-    // Incremented on every touch of the lyrics area; restarting the LaunchedEffect below
-    // so any touch (tap or drag-to-reposition) restarts the countdown from scratch.
-    var touchCount by remember { mutableStateOf(0) }
-    val density = LocalDensity.current
 
     var audioFile by remember(song.id) { mutableStateOf(findAudioFile(context, song.title)) }
     val guitarAudioFile = remember(song.id) { findGuitarAudioFile(context, song.title) }
@@ -3274,75 +3810,8 @@ fun SongDetailScreen(
         }
     }
 
-    LaunchedEffect(touchCount) {
-        if (touchCount == 0) return@LaunchedEffect
-
-        scrollMode = ScrollMode.COUNTDOWN
-        for (secondsLeft in AUTO_SCROLL_COUNTDOWN_SECONDS downTo 1) {
-            countdownSeconds = secondsLeft
-            delay(1000)
-        }
-
-        scrollMode = ScrollMode.SCROLLING
-        val pixelsPerTick = with(density) { AUTO_SCROLL_DP_PER_SEC.dp.toPx() } * (AUTO_SCROLL_TICK_MS / 1000f)
-        while (true) {
-            delay(AUTO_SCROLL_TICK_MS)
-            if (scrollState.value >= scrollState.maxValue) break
-            scrollState.scrollBy(pixelsPerTick)
-        }
-        scrollMode = ScrollMode.IDLE
-    }
-
     Column(modifier = modifier.fillMaxHeight()) {
-        Text(text = song.title, fontSize = 24.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(bottom = 4.dp))
-        Text(
-            text = "${song.artist}  •  Key: ${song.songKey}  •  Capo: ${song.capo}" +
-                (song.tempoBpm?.let { "  •  Tempo: ${it.roundToInt()} BPM" } ?: ""),
-            fontSize = 16.sp,
-            modifier = Modifier.padding(bottom = 8.dp)
-        )
-        when (scrollMode) {
-            ScrollMode.COUNTDOWN -> Text(
-                text = "Auto-scroll starting in $countdownSeconds…",
-                color = Color(0xFF64B5F6),
-                fontSize = 14.sp,
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
-            ScrollMode.SCROLLING -> Text(
-                text = "▶ Auto-scrolling",
-                color = Color(0xFF64B5F6),
-                fontSize = 14.sp,
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
-            ScrollMode.IDLE -> {}
-        }
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(scrollState)
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        // Observe the down event at the Initial pass so we detect every touch
-                        // (including the start of a manual drag-to-reposition) without
-                        // consuming it or interfering with the scrollable's own gesture handling.
-                        awaitFirstDown(pass = PointerEventPass.Initial)
-                        touchCount++
-                    }
-                }
-                .padding(top = 4.dp)
-        ) {
-            song.content.lines().forEach { rawLine ->
-                if (rawLine.contains(Regex("""\[[^]]+]"""))) {
-                    ChordLine(rawLine)
-                } else {
-                    val line = normalizeWhitespace(rawLine).trim()
-                    Text(text = line.ifEmpty { " " }, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
-                }
-            }
-        }
+        SongPerformanceView(song = song, modifier = Modifier.weight(1f).fillMaxWidth())
 
         fun selectVersion(useGuitar: Boolean) {
             if (useGuitarVersion == useGuitar) return

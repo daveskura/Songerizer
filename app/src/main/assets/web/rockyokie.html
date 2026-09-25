@@ -13,6 +13,7 @@
   <a href="/"><img class="nav-icon" src="/images/icons/songbook.png" alt="">Songbook</a>
   <a href="/playlists.html"><img class="nav-icon" src="/images/icons/playlists.png" alt="">Playlist Maker</a>
   <a href="/kasem.html"><img class="nav-icon" src="/images/icons/kasem.png" alt="">DJ Bees</a>
+  <a href="/gig.html"><img class="nav-icon" src="/images/icons/gig.png" alt="">The Gig</a>
   <a href="/rockyokie.html" class="active"><img class="nav-icon" src="/images/icons/rockyokie.png" alt="">Search YouTube</a>
   <a href="/recording-studio.html"><img class="nav-icon" src="/images/icons/recording-studio.png" alt="">Studio</a>
   <a href="/fhz.html"><img class="nav-icon" src="/images/icons/fhz.png" alt="">FHz</a>
@@ -45,7 +46,7 @@
     <textarea id="saveContent" placeholder="Lyrics / Chords" style="min-height:220px;width:100%"></textarea>
     <div class="msg err" id="saveMsg" style="margin:8px 0"></div>
     <div class="row">
-      <button id="askClaudeBtn" class="secondary">✨ Ask Claude for lyrics & chords</button>
+      <button id="askGeminiBtn" class="secondary">✨ Ask Gemini for lyrics & chords</button>
       <button id="saveBtn">💾 Save</button>
       <a id="watchLink" href="#" target="_blank" rel="noopener"><button class="danger" type="button">▶ Watch on YouTube</button></a>
     </div>
@@ -117,24 +118,25 @@ $("backToSearchBtn").onclick = () => {
   $("searchSection").style.display = "block";
 };
 
-$("askClaudeBtn").onclick = async () => {
+async function askAiForLyrics(provider, btnId, label) {
   const title = $("saveTitle").value.trim();
   if (!title) { $("saveMsg").textContent = "Enter a title first."; return; }
-  $("askClaudeBtn").disabled = true;
+  $(btnId).disabled = true;
   $("saveMsg").textContent = "";
   try {
-    const result = await fetchJson("/api/claude/lyrics", {
+    const result = await fetchJson("/api/" + provider + "/lyrics", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title, artist: $("saveArtist").value.trim() })
     });
     if (result.ok) $("saveContent").value = result.content;
-    else $("saveMsg").textContent = "Claude request failed: " + result.message;
+    else $("saveMsg").textContent = label + " request failed: " + result.message;
   } catch (e) {
-    $("saveMsg").textContent = "Claude request failed: " + e.message;
+    $("saveMsg").textContent = label + " request failed: " + e.message;
   } finally {
-    $("askClaudeBtn").disabled = false;
+    $(btnId).disabled = false;
   }
-};
+}
+$("askGeminiBtn").onclick = () => askAiForLyrics("gemini", "askGeminiBtn", "Gemini");
 
 $("saveBtn").onclick = async () => {
   const title = $("saveTitle").value.trim();

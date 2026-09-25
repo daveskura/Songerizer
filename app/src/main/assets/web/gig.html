@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Music I Love &mdash; The Gig</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ctext y='19' font-size='19'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E">
+<style>
+  /* While a set is up, go phone-first like shared.html: the song gets the whole screen and the
+     controls live in a fixed bar at the bottom, like the Android app's Gig screen. */
+  body.performing { padding-bottom: 64px; }
+  body.performing .wrap { max-width: 900px; padding: 8px 12px 24px; }
+  body.performing .wrap > section { background: none; border: 0; box-shadow: none; padding: 0; margin: 0; animation: none; }
+  .song-head { position: sticky; top: 0; z-index: 15; background: var(--bg); padding: 4px 0 6px;
+    border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+  .song-head .set-pos { font-size: 12px; color: var(--muted); }
+  .song-head h1 { font-size: 22px; line-height: 1.2; margin: 2px 0; }
+  .song-head .meta { font-size: 14px; color: var(--muted); }
+  #scrollStatus { display: none; position: fixed; right: 10px; bottom: 72px; z-index: 30;
+    background: var(--accent); color: #fff; font-size: 13px; font-weight: 600;
+    padding: 5px 12px; border-radius: 999px; box-shadow: var(--shadow-hover); pointer-events: none; }
+  #gigSection .lyrics { background: none; border: 0; border-radius: 0; padding: 0; font-size: 17px; line-height: 1.75;
+    min-height: 60vh; -webkit-tap-highlight-color: transparent; }
+  #gigSection .lyrics .lyric-line { white-space: pre-wrap; }
+  #nextUp { font-size: 13px; color: var(--muted); margin-top: 8px; }
+  #gigMsg { margin-top: 6px; }
+  #editView textarea { min-height: 55vh; font-size: 14px; }
+  .gig-bar { justify-content: flex-start; flex-wrap: nowrap; overflow-x: auto; padding: 8px 12px; gap: 8px; }
+  .gig-bar button { flex-shrink: 0; padding: 8px 14px; }
+  body.performing .hero { display: none; }
+  @media (max-width: 700px) {
+    body.performing nav.top { display: none; }
+  }
+</style>
+</head>
+<body>
+<nav class="top">
+  <span class="brand">🎵 The Music I Love</span>
+  <a href="/"><img class="nav-icon" src="/images/icons/songbook.png" alt="">Songbook</a>
+  <a href="/playlists.html"><img class="nav-icon" src="/images/icons/playlists.png" alt="">Playlist Maker</a>
+  <a href="/kasem.html"><img class="nav-icon" src="/images/icons/kasem.png" alt="">DJ Bees</a>
+  <a href="/gig.html" class="active"><img class="nav-icon" src="/images/icons/gig.png" alt="">The Gig</a>
+  <a href="/rockyokie.html"><img class="nav-icon" src="/images/icons/rockyokie.png" alt="">Search YouTube</a>
+  <a href="/recording-studio.html"><img class="nav-icon" src="/images/icons/recording-studio.png" alt="">Studio</a>
+  <a href="/fhz.html"><img class="nav-icon" src="/images/icons/fhz.png" alt="">FHz</a>
+  <a href="/shared.html"><img class="nav-icon" src="/images/icons/shared.png" alt=""><span id="sharedNavLabel">Shared</span></a>
+  <a href="/admin.html">🛠️ Admin</a>
+  <a href="/about.html"><img class="nav-icon" src="/images/icons/about.png" alt="">About</a>
+</nav>
+<div class="wrap">
+  <div class="hero" style="background-image:url('/images/gig.jpg');background-position:center 30%"></div>
+  <section id="pickerSection">
+    <h1 style="margin-bottom:2px">The Gig</h1>
+    <div class="sub">Pick a playlist to perform.</div>
+    <label class="row" style="gap:6px;margin-bottom:12px">
+      <!-- Off by default -- unlike DJ Bees, a set list's order is usually deliberate. -->
+      <input type="checkbox" id="shuffle"> Shuffle
+    </label>
+    <div class="msg err" id="pickerMsg" style="margin:0 0 8px"></div>
+    <ul class="song-list" id="playlistPicker"></ul>
+  </section>
+
+  <section id="gigSection" style="display:none">
+    <div id="songView"></div>
+    <div id="setListView" style="display:none">
+      <div class="song-head"><div class="set-pos" id="setListPos"></div><h1>Set List</h1></div>
+      <ul class="song-list" id="setList"></ul>
+    </div>
+    <div id="editView" style="display:none">
+      <div class="song-head"><div class="set-pos" id="editPos"></div><h1>Edit Song</h1></div>
+      <input type="text" id="editTitle" placeholder="Title" style="width:100%;margin-bottom:8px">
+      <div class="row" style="margin-bottom:8px;flex-wrap:nowrap">
+        <input type="text" id="editArtist" placeholder="Artist" style="flex:2;min-width:0">
+        <input type="text" id="editCapo" placeholder="Capo" style="flex:1;min-width:0">
+        <input type="text" id="editRank" placeholder="Rank" style="flex:1;min-width:0">
+      </div>
+      <textarea id="editContent" placeholder="Lyrics / Chords"></textarea>
+      <div class="msg err" id="editMsg"></div>
+    </div>
+  </section>
+</div>
+
+<div id="scrollStatus"></div>
+
+<div class="player gig-bar" id="gigBar" style="display:none">
+  <span id="viewButtons" class="row" style="flex-wrap:nowrap;gap:8px">
+    <button id="backBtn" class="secondary">Back</button>
+    <button id="prevBtn" class="secondary" title="Previous song">⏮</button>
+    <button id="setListBtn" class="secondary" title="Set list">☰</button>
+    <button id="nextBtn" class="secondary" title="Next song">⏭</button>
+    <button id="editBtn" class="secondary" title="Edit song">✏️</button>
+    <button id="shareBtn" class="secondary" title="Share to web">📤</button>
+  </span>
+  <span id="editButtons" class="row" style="display:none;flex-wrap:nowrap;gap:8px">
+    <button id="cancelEditBtn" class="secondary">Cancel</button>
+    <button id="saveEditBtn">💾 Save</button>
+  </span>
+</div>
+
+<script src="/app.js"></script>
+<script>
+let playlists = [];
+let setName = "";
+let setList = [];
+let setIndex = 0;
+// "song" | "setlist" | "edit" -- which of #gigSection's three views is showing.
+let mode = "song";
+let savedMessage = "";
+let savedMessageIsError = false;
+
+// ---- Playlist picker (same list as DJ Bees) ----
+async function loadPlaylists() {
+  const result = await fetchJson("/api/playlists");
+  playlists = result.playlists;
+  $("playlistPicker").innerHTML = playlists.map((p) => `
+    <li data-id="${p.id}">
+      <span><div class="title">${escapeHtml(p.name)}</div></span>
+      <span class="meta">${p.songCount} song(s)</span>
+    </li>
+  `).join("") || "<li class='sub' style='cursor:default'>No playlists yet.</li>";
+  [...$("playlistPicker").children].forEach((li) => {
+    const id = parseInt(li.dataset.id, 10);
+    if (!isNaN(id)) li.onclick = () => startGig(playlists.find((p) => p.id === id));
+  });
+}
+
+function shuffleArray(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+async function startGig(playlist) {
+  $("pickerMsg").textContent = "";
+  let songs;
+  try {
+    songs = (await fetchJson("/api/playlists/" + playlist.id + "/songs")).songs;
+  } catch (e) {
+    $("pickerMsg").textContent = "Couldn't load that playlist: " + e.message;
+    return;
+  }
+  if (songs.length === 0) { $("pickerMsg").textContent = "That playlist has no songs."; return; }
+  setName = playlist.name;
+  setList = $("shuffle").checked ? shuffleArray(songs.slice()) : songs.slice();
+  setIndex = 0;
+  document.body.classList.add("performing");
+  $("pickerSection").style.display = "none";
+  $("gigSection").style.display = "block";
+  $("gigBar").style.display = "flex";
+  requestWakeLock();
+  showMode("song");
+}
+
+function backToPlaylists() {
+  stopAutoScroll();
+  releaseWakeLock();
+  setList = [];
+  document.body.classList.remove("performing");
+  $("gigSection").style.display = "none";
+  $("gigBar").style.display = "none";
+  $("pickerSection").style.display = "block";
+  window.scrollTo(0, 0);
+}
+
+// ---- Keep the screen awake while a set is up ----
+// The Screen Wake Lock API only exists in secure contexts (https or localhost), so over plain
+// http on the LAN this quietly does nothing; the browser releases it whenever the tab is hidden,
+// hence the re-request on visibilitychange.
+let wakeLock = null;
+async function requestWakeLock() {
+  if (!("wakeLock" in navigator) || setList.length === 0) return;
+  try { wakeLock = await navigator.wakeLock.request("screen"); } catch (e) { wakeLock = null; }
+}
+function releaseWakeLock() {
+  if (wakeLock) wakeLock.release().catch(() => {});
+  wakeLock = null;
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && setList.length > 0) requestWakeLock();
+});
+
+// ---- Views ----
+function posText() {
+  return escapeHtml(setName) + " &middot; " + (setIndex + 1) + "/" + setList.length;
+}
+
+function showMode(next) {
+  mode = next;
+  stopAutoScroll();
+  window.scrollTo(0, 0);
+  $("songView").style.display = mode === "song" ? "block" : "none";
+  $("setListView").style.display = mode === "setlist" ? "block" : "none";
+  $("editView").style.display = mode === "edit" ? "block" : "none";
+  $("viewButtons").style.display = mode === "edit" ? "none" : "flex";
+  $("editButtons").style.display = mode === "edit" ? "flex" : "none";
+  $("setListBtn").className = mode === "setlist" ? "" : "secondary";
+  $("prevBtn").disabled = setIndex === 0;
+  $("nextBtn").disabled = setIndex === setList.length - 1;
+  $("editBtn").disabled = mode === "setlist";
+  $("shareBtn").disabled = mode === "setlist";
+  if (mode === "song") renderSong();
+  else if (mode === "setlist") renderSetList();
+  else renderEdit();
+}
+
+function renderSong() {
+  const song = setList[setIndex];
+  const meta = [
+    song.artist,
+    song.songKey && "Key: " + song.songKey,
+    song.capo && "Capo: " + song.capo,
+    song.tempoBpm && "Tempo: " + Math.round(song.tempoBpm) + " BPM"
+  ].filter(Boolean).map(escapeHtml).join(" &middot; ");
+  const next = setList[setIndex + 1];
+  $("songView").innerHTML = `
+    <div class="song-head">
+      <div class="set-pos">${posText()}</div>
+      <h1>${escapeHtml(song.title)}</h1>
+      <div class="meta">${meta}</div>
+    </div>
+    <div class="lyrics">${renderChordedLyrics(song.content)}</div>
+    ${next ? `<div id="nextUp">Next: ${escapeHtml(next.title)}</div>` : ""}
+    ${savedMessage ? `<div class="msg ${savedMessageIsError ? "err" : "ok"}" id="gigMsg">${escapeHtml(savedMessage)}</div>` : ""}
+  `;
+  // Counts as viewing it, same as opening it in Songbook.
+  fetchJson("/api/songs/" + song.id + "/last-viewed", { method: "POST" }).catch(() => {});
+}
+
+function renderSetList() {
+  $("setListPos").innerHTML = posText();
+  $("setList").innerHTML = setList.map((s, i) => `
+    <li data-i="${i}" class="${i === setIndex ? "active" : ""}">
+      <span><div class="title">${i + 1}. ${escapeHtml(s.title)}</div><div class="artist">${escapeHtml(s.artist || "")}</div></span>
+    </li>
+  `).join("");
+  [...$("setList").children].forEach((li) => {
+    li.onclick = () => goTo(parseInt(li.dataset.i, 10));
+  });
+}
+
+function renderEdit() {
+  const song = setList[setIndex];
+  $("editPos").innerHTML = posText();
+  $("editTitle").value = song.title;
+  $("editArtist").value = song.artist || "";
+  $("editCapo").value = song.capo || "";
+  $("editRank").value = song.rank || "";
+  $("editContent").value = song.content || "";
+  $("editMsg").textContent = "";
+  $("saveEditBtn").disabled = false;
+}
+
+function goTo(index) {
+  if (index < 0 || index >= setList.length) return;
+  setIndex = index;
+  savedMessage = "";
+  showMode("song");
+}
+
+// ---- Quick edit (same fields and save endpoint as Songbook's edit form) ----
+async function saveEdit() {
+  const song = setList[setIndex];
+  const body = {
+    originalTitle: song.title,
+    title: $("editTitle").value.trim(),
+    artist: $("editArtist").value.trim(),
+    capo: $("editCapo").value.trim(),
+    rank: $("editRank").value.trim(),
+    content: $("editContent").value
+  };
+  if (!body.title) { $("editMsg").textContent = "Title is required."; return; }
+  $("editMsg").textContent = "";
+  $("saveEditBtn").disabled = true;
+  try {
+    await fetchJson("/api/songs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    // Swap the edit into the set in place rather than reloading the playlist, which would
+    // lose a shuffled order.
+    setList[setIndex] = Object.assign({}, song, {
+      title: body.title, artist: body.artist, capo: body.capo, rank: body.rank, content: body.content
+    });
+    savedMessage = "Saved.";
+    savedMessageIsError = false;
+    showMode("song");
+  } catch (e) {
+    $("editMsg").textContent = "Save failed: " + e.message;
+    $("saveEditBtn").disabled = false;
+  }
+}
+
+// ---- Controls ----
+$("backBtn").onclick = () => { if (mode === "setlist") showMode("song"); else backToPlaylists(); };
+$("prevBtn").onclick = () => goTo(setIndex - 1);
+$("nextBtn").onclick = () => goTo(setIndex + 1);
+$("setListBtn").onclick = () => showMode(mode === "setlist" ? "song" : "setlist");
+$("editBtn").onclick = () => { savedMessage = ""; showMode("edit"); };
+// Same as the Android song view's Share button: makes this the song shared.html shows.
+$("shareBtn").onclick = async () => {
+  const song = setList[setIndex];
+  try {
+    await fetchJson("/api/shared-song", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ songId: song.id })
+    });
+    savedMessage = `Shared "${song.title}" — open Shared from a browser to view it.`;
+    savedMessageIsError = false;
+  } catch (e) {
+    savedMessage = "Share failed: " + e.message;
+    savedMessageIsError = true;
+  }
+  if (mode === "song") renderSong();
+};
+$("cancelEditBtn").onclick = () => showMode("song");
+$("saveEditBtn").onclick = () => saveEdit();
+
+// Left/right arrow keys step through the set (handy with a Bluetooth page-turner pedal); ignored
+// while editing so they still move the text cursor.
+document.addEventListener("keydown", (e) => {
+  if (setList.length === 0 || mode !== "song" || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "ArrowRight") { e.preventDefault(); goTo(setIndex + 1); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); goTo(setIndex - 1); }
+});
+
+// Any touch on the lyrics (including the start of a manual drag) restarts the 10s countdown.
+document.addEventListener("pointerdown", (e) => {
+  if (mode === "song" && e.target.closest("#songView .lyrics")) armAutoScroll();
+});
+
+loadPlaylists().catch((e) => { $("playlistPicker").innerHTML = "Error: " + escapeHtml(e.message); });
+</script>
+</body>
+</html>

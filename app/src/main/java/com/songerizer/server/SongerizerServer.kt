@@ -16,6 +16,7 @@ import com.songerizer.ml.MiniLmEmbedder
 import com.songerizer.server.routes.AdminRoutes
 import com.songerizer.server.routes.ClaudeRoutes
 import com.songerizer.server.routes.FrequencyRoutes
+import com.songerizer.server.routes.GeminiRoutes
 import com.songerizer.server.routes.PlaylistRoutes
 import com.songerizer.server.routes.RecordingRoutes
 import com.songerizer.server.routes.SearchRoutes
@@ -73,6 +74,7 @@ class SongerizerServer(
     private val adminRoutes = AdminRoutes(context, localDatabase, songRepository)
     private val youTubeRoutes = YouTubeRoutes(context, songRepository, einsteinRepository, miniLmEmbedder)
     private val claudeRoutes = ClaudeRoutes()
+    private val geminiRoutes = GeminiRoutes()
     private val recordingRoutes = RecordingRoutes(context, songRepository)
     private val settingsRoutes = SettingsRoutes(context)
     private val iconOverrideDir = File(context.getExternalFilesDir(null), "custom_icons")
@@ -131,19 +133,33 @@ class SongerizerServer(
             val request = try {
                 parseRequest(input)
             } catch (e: Exception) {
-                writeText(output, 400, "Bad request: ${e.message}")
-                output.flush()
+                try {
+                    writeText(output, 400, "Bad request: ${e.message}")
+                    output.flush()
+                } catch (_: Exception) {
+                    // client already gone
+                }
                 return
             }
+            // The client can vanish mid-response (aborted/retried download, closed tab), so any
+            // write here -- including the error responses -- may throw. That must never escape
+            // the worker thread: an uncaught exception kills the whole app process.
             try {
-                route(request, input, output)
-            } catch (e: IllegalArgumentException) {
-                writeJson(output, 400, JSONObject().put("error", e.message ?: "bad request"))
-            } catch (e: Exception) {
-                Log.e(TAG, "handler error for ${request.method} ${request.path}", e)
-                writeJson(output, 500, JSONObject().put("error", e.message ?: "server error"))
+                try {
+                    route(request, input, output)
+                } catch (e: IllegalArgumentException) {
+                    writeJson(output, 400, JSONObject().put("error", e.message ?: "bad request"))
+                } catch (e: IOException) {
+                    Log.w(TAG, "client connection lost for ${request.method} ${request.path}: ${e.message}")
+                    return
+                } catch (e: Exception) {
+                    Log.e(TAG, "handler error for ${request.method} ${request.path}", e)
+                    writeJson(output, 500, JSONObject().put("error", e.message ?: "server error"))
+                }
+                output.flush()
+            } catch (e: Throwable) {
+                Log.w(TAG, "failed to finish response for ${request.method} ${request.path}: ${e.message}")
             }
-            output.flush()
         }
     }
 
@@ -159,6 +175,7 @@ class SongerizerServer(
         if (method == "GET" && path == "/admin.html") return serveAsset(output, "web/admin.html")
         if (method == "GET" && path == "/about.html") return serveAsset(output, "web/about.html")
         if (method == "GET" && path == "/kasem.html") return serveAsset(output, "web/kasem.html")
+        if (method == "GET" && path == "/gig.html") return serveAsset(output, "web/gig.html")
         if (method == "GET" && path == "/rockyokie.html") return serveAsset(output, "web/rockyokie.html")
         if (method == "GET" && path == "/recording-studio.html") return serveAsset(output, "web/recording-studio.html")
         if (method == "GET" && path == "/shared.html") return serveAsset(output, "web/shared.html")
@@ -273,6 +290,9 @@ class SongerizerServer(
 
         // Claude (Dylan/Rockyokie "Ask Claude for lyrics & chords")
         if (method == "POST" && path == "/api/claude/lyrics") return writeJson(output, 200, claudeRoutes.lyrics(bodyJson(req, input, output)))
+
+        // Gemini fallback for the same "Ask ... for lyrics & chords" buttons
+        if (method == "POST" && path == "/api/gemini/lyrics") return writeJson(output, 200, geminiRoutes.lyrics(bodyJson(req, input, output)))
 
         // Shared song (native "Share to web" button -> shared.html)
         if (method == "GET" && path == "/api/shared-song") return writeJson(output, 200, sharedSongJson())
@@ -709,7 +729,7 @@ class SongerizerServer(
         private val PLAYLIST_ID_REGEX = Regex("^/api/playlists/(-?\\d+)$")
         private val PLAYLIST_SONGS_REGEX = Regex("^/api/playlists/(-?\\d+)/songs$")
         private val FREQUENCY_ID_REGEX = Regex("^/api/frequencies/(\\d+)$")
-        private val HERO_IMAGE_REGEX = Regex("^/images/(songs|playlists|fhz|kasem|rockyokie|recording-studio)\\.jpg$")
+        private val HERO_IMAGE_REGEX = Regex("^/images/(songs|playlists|fhz|kasem|gig|rockyokie|recording-studio)\\.jpg$")
         private val NAV_ICON_REGEX = Regex("^/images/icons/([a-z-]+)\\.png$")
         private val ENRICH_ROUTE_REGEX = Regex("^/api/admin/enrich/([a-z-]+)/(start|status|cancel)$")
         private val REEMBED_ROUTE_REGEX = Regex("^/api/songs/reembed/(start|status|cancel)$")

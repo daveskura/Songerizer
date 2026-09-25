@@ -6,6 +6,33 @@
 <title>The Music I Love &mdash; Shared</title>
 <link rel="stylesheet" href="/style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ctext y='19' font-size='19'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E">
+<style>
+  /* Phone-first layout: the lyrics use the full screen, like the song view in the Android app. */
+  body { padding-bottom: 56px; }
+  .wrap { max-width: 900px; padding: 8px 12px 24px; }
+  .wrap > section { background: none; border: 0; box-shadow: none; padding: 0; margin: 0; animation: none; }
+  .song-head { position: sticky; top: 0; z-index: 15; background: var(--bg); padding: 4px 0 6px;
+    border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+  .song-head .top-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .song-head .from { font-size: 12px; color: var(--muted); }
+  .song-head h1 { font-size: 22px; line-height: 1.2; margin: 2px 0; }
+  .song-head .meta { font-size: 14px; color: var(--muted); }
+  #unshareBtn { padding: 3px 10px; font-size: 12px; }
+  #scrollStatus { display: none; position: fixed; right: 10px; bottom: 64px; z-index: 30;
+    background: var(--accent); color: #fff; font-size: 13px; font-weight: 600;
+    padding: 5px 12px; border-radius: 999px; box-shadow: var(--shadow-hover); pointer-events: none; }
+  .lyrics { background: none; border: 0; border-radius: 0; padding: 0; font-size: 17px; line-height: 1.75;
+    min-height: 60vh; -webkit-tap-highlight-color: transparent; }
+  .lyrics .lyric-line { white-space: pre-wrap; }
+  .player { padding: 6px 12px; gap: 10px; flex-wrap: nowrap; }
+  .player .now { display: none; }
+  .player #playBtn { padding: 6px 14px; flex-shrink: 0; }
+  .player audio { min-width: 0; width: 100%; height: 34px; }
+  #playerMsg { font-size: 12px; }
+  @media (max-width: 700px) {
+    nav.top { display: none; } /* viewers on phones only need the song */
+  }
+</style>
 </head>
 <body>
 <nav class="top">
@@ -13,6 +40,7 @@
   <a href="/"><img class="nav-icon" src="/images/icons/songbook.png" alt="">Songbook</a>
   <a href="/playlists.html"><img class="nav-icon" src="/images/icons/playlists.png" alt="">Playlist Maker</a>
   <a href="/kasem.html"><img class="nav-icon" src="/images/icons/kasem.png" alt="">DJ Bees</a>
+  <a href="/gig.html"><img class="nav-icon" src="/images/icons/gig.png" alt="">The Gig</a>
   <a href="/rockyokie.html"><img class="nav-icon" src="/images/icons/rockyokie.png" alt="">Search YouTube</a>
   <a href="/recording-studio.html"><img class="nav-icon" src="/images/icons/recording-studio.png" alt="">Studio</a>
   <a href="/fhz.html"><img class="nav-icon" src="/images/icons/fhz.png" alt="">FHz</a>
@@ -22,19 +50,14 @@
 </nav>
 <div class="wrap">
   <section>
-    <div class="row" style="justify-content:space-between">
-      <h1 id="pageTitle" style="margin:0">Shared</h1>
-      <button id="unshareBtn" class="secondary" style="display:none">Unshare</button>
-    </div>
-    <div id="content" class="sub" style="margin-top:12px">Loading&hellip;</div>
+    <div id="content" class="sub">Loading&hellip;</div>
   </section>
 </div>
 
+<div id="scrollStatus"></div>
+
 <div class="player" id="player" style="display:none">
-  <div class="now">
-    <div class="title" id="nowTitle"></div>
-    <div class="artist" id="nowArtist"></div>
-  </div>
+  <button id="playBtn">▶</button>
   <audio id="audio" controls></audio>
   <span id="playerMsg" class="msg err" style="margin:0"></span>
 </div>
@@ -42,49 +65,67 @@
 <script src="/app.js"></script>
 <script>
 let currentSongId = null;
+let sharedName = "";
 
-function play(song) {
-  const audio = $("audio");
-  $("player").style.display = "flex";
-  $("nowTitle").textContent = song.title;
-  $("nowArtist").textContent = song.artist || "";
+// ---- Audio ----
+const audio = $("audio");
+$("playBtn").onclick = () => { audio.paused ? audio.play().catch(() => {}) : audio.pause(); };
+audio.onplay = () => { $("playBtn").textContent = "⏸"; };
+audio.onpause = () => { $("playBtn").textContent = "▶"; };
+audio.onerror = () => { $("playerMsg").textContent = "No audio for this song."; };
+
+function loadAudio(song) {
   $("playerMsg").textContent = "";
+  $("playBtn").textContent = "▶";
   audio.src = "/api/songs/" + song.id + "/audio";
-  audio.play().catch(() => {});
+  $("player").style.display = "flex";
 }
-$("audio").onerror = () => { $("playerMsg").textContent = "No audio file for this song on the device."; };
 
+// ---- Auto-scroll: armAutoScroll/stopAutoScroll live in app.js (shared with gig.html) ----
+// Any touch on the lyrics (including the start of a manual drag) restarts the 10s countdown.
+document.addEventListener("pointerdown", (e) => {
+  if (e.target.closest("#content .lyrics")) armAutoScroll();
+});
+
+// ---- Rendering ----
 function renderSong(song) {
+  stopAutoScroll();
+  window.scrollTo(0, 0);
+  const meta = [song.artist, song.songKey && "Key: " + song.songKey, song.capo && "Capo: " + song.capo]
+    .filter(Boolean).map(escapeHtml).join(" &middot; ");
   $("content").className = "";
   $("content").innerHTML = `
-    <h2 style="text-transform:none;letter-spacing:0;color:var(--text);font-size:18px">${escapeHtml(song.title)}</h2>
-    <div class="sub" style="margin-bottom:8px">
-      ${escapeHtml(song.artist || "")}${song.songKey ? " &middot; Key: " + escapeHtml(song.songKey) : ""}${song.capo ? " &middot; Capo: " + escapeHtml(song.capo) : ""}
-    </div>
-    <div class="row" style="margin-bottom:12px">
-      <button id="playBtn">▶ Play</button>
+    <div class="song-head">
+      <div class="top-row">
+        <span class="from">${sharedName ? "Shared from " + escapeHtml(sharedName) : "Shared"}</span>
+        <button id="unshareBtn" class="secondary">Unshare</button>
+      </div>
+      <h1>${escapeHtml(song.title)}</h1>
+      <div class="meta">${meta}</div>
     </div>
     <div class="lyrics">${renderChordedLyrics(song.content)}</div>
   `;
-  $("playBtn").onclick = () => play(song);
+  $("unshareBtn").onclick = async () => {
+    await fetchJson("/api/shared-song", { method: "DELETE" }).catch(() => {});
+    refresh();
+  };
+  loadAudio(song);
 }
 
 async function refresh() {
   try {
     const j = await fetchJson("/api/shared-song");
-    $("pageTitle").textContent = j.displayName ? "Shared From " + j.displayName : "Shared";
+    sharedName = j.displayName || "";
     if (!j.song) {
       currentSongId = null;
-      $("unshareBtn").style.display = "none";
+      stopAutoScroll();
+      audio.pause();
       $("player").style.display = "none";
       $("content").className = "sub";
       $("content").textContent = "Nothing shared yet. Open a song in the Songerizer app and tap Share.";
-    } else {
-      $("unshareBtn").style.display = "";
-      if (j.song.id !== currentSongId) {
-        currentSongId = j.song.id;
-        renderSong(j.song);
-      }
+    } else if (j.song.id !== currentSongId) {
+      currentSongId = j.song.id;
+      renderSong(j.song);
     }
   } catch (e) {
     $("content").className = "sub";
@@ -95,11 +136,6 @@ async function refresh() {
 function poll() {
   refresh().finally(() => setTimeout(poll, 2000));
 }
-
-$("unshareBtn").onclick = async () => {
-  await fetchJson("/api/shared-song", { method: "DELETE" }).catch(() => {});
-  refresh();
-};
 
 poll();
 </script>
