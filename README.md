@@ -1,4 +1,4 @@
-# Songerizer
+# The Music I Love
 
 ## Building and installing
 
