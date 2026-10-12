@@ -4,6 +4,7 @@ import android.content.Context
 import com.songerizer.admin.EnrichmentJobs
 import com.songerizer.data.local.findAudioFile
 import com.songerizer.data.local.findGuitarAudioFile
+import com.songerizer.data.local.renameSongFiles
 import com.songerizer.data.repository.EinsteinRepository
 import com.songerizer.data.repository.SongFilter
 import com.songerizer.data.repository.SongRepository
@@ -21,6 +22,7 @@ import java.io.File
  * Android main thread.
  */
 class SongRoutes(
+    private val context: Context,
     private val songRepository: SongRepository,
     private val einsteinRepository: EinsteinRepository,
     private val miniLmEmbedder: () -> MiniLmEmbedder
@@ -66,20 +68,33 @@ class SongRoutes(
     fun upsert(body: JSONObject): JSONObject = runBlocking {
         val title = body.optString("title").trim()
         require(title.isNotEmpty()) { "title is required" }
-        val originalTitle = body.optString("originalTitle", "").ifBlank { null }
+        val id = if (body.has("id") && !body.isNull("id")) body.getInt("id") else null
         val artist = if (body.has("artist") && !body.isNull("artist")) body.optString("artist") else null
         val capo = body.optString("capo", "")
         val content = body.optString("content", "")
         val rank = body.optString("rank", "")
 
+        val original = id?.let { songRepository.getById(it) ?: throw IllegalArgumentException("no such song: $it") }
         val songId = songRepository.upsertSong(
-            originalTitle = originalTitle,
+            songId = id,
             title = title,
             artist = artist,
             capo = capo,
             content = content,
             rank = rank
         )
+        val fileRenameFailures = if (original != null) {
+            renameSongFiles(
+                context,
+                oldTitle = original.title,
+                oldArtist = original.artist,
+                newTitle = title,
+                newArtist = artist ?: original.artist,
+                includeTitleOnlyFiles = !songRepository.otherSongSharesFileTitle(songId, original.title)
+            )
+        } else {
+            emptyList()
+        }
         songRepository.getById(songId)?.let { saved ->
             val embedding = miniLmEmbedder().embedSong(
                 title = saved.title,
@@ -97,25 +112,26 @@ class SongRoutes(
             einsteinRepository.upsertEmbedding(songId, embedding)
         }
         JSONObject().put("ok", true).put("id", songId)
+            .put("fileRenameFailures", JSONArray(fileRenameFailures))
     }
 
     fun delete(id: Int): JSONObject = runBlocking {
-        val song = songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
-        songRepository.deleteSong(song.title)
+        songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
+        songRepository.deleteSong(id)
         einsteinRepository.deleteEmbedding(id)
         JSONObject().put("ok", true)
     }
 
     fun markLastViewed(id: Int): JSONObject = runBlocking {
-        val song = songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
-        songRepository.updateLastViewed(song.title)
+        songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
+        songRepository.updateLastViewed(id)
         JSONObject().put("ok", true)
     }
 
     /** Resolves a song's local audio file for streaming, or null if it has none on this device. */
-    fun resolveAudioFile(context: Context, id: Int, guitar: Boolean): File? = runBlocking {
+    fun resolveAudioFile(id: Int, guitar: Boolean): File? = runBlocking {
         val song = songRepository.getById(id) ?: return@runBlocking null
-        if (guitar) findGuitarAudioFile(context, song.title) else findAudioFile(context, song.title)
+        if (guitar) findGuitarAudioFile(context, song.title, song.artist) else findAudioFile(context, song.title, song.artist)
     }
 
     private fun splitSet(raw: String?): Set<String> =

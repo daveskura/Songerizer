@@ -67,7 +67,7 @@ class SongerizerServer(
     private var workers = Executors.newFixedThreadPool(6)
 
     private val backupManager = BackupManager(context, localDatabase)
-    private val songRoutes = SongRoutes(songRepository, einsteinRepository, miniLmEmbedder)
+    private val songRoutes = SongRoutes(context, songRepository, einsteinRepository, miniLmEmbedder)
     private val playlistRoutes = PlaylistRoutes(context, playlistRepository, songRepository)
     private val searchRoutes = SearchRoutes(songRepository, einsteinRepository, miniLmEmbedder)
     private val frequencyRoutes = FrequencyRoutes(savedFrequencyRepository)
@@ -196,7 +196,7 @@ class SongerizerServer(
         SONG_AUDIO_REGEX.matchEntire(path)?.let { m ->
             if (method == "GET") {
                 val id = m.groupValues[1].toInt()
-                val file = songRoutes.resolveAudioFile(context, id, req.query["guitar"] == "1")
+                val file = songRoutes.resolveAudioFile(id, req.query["guitar"] == "1")
                 if (file == null || !file.isFile) {
                     writeText(output, 404, "audio not found")
                 } else {

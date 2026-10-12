@@ -48,7 +48,7 @@ object MetadataEnrichment {
         for ((index, song) in songs.withIndex()) {
             if (shouldStop()) { cancelled = true; break }
             onProgress(index + 1, songs.size)
-            val audioFile = findAudioFile(context, song.title)
+            val audioFile = findAudioFile(context, song.title, song.artist)
             if (audioFile == null) {
                 missingAudio++
             } else {
@@ -86,7 +86,7 @@ object MetadataEnrichment {
         for ((index, song) in songs.withIndex()) {
             if (shouldStop()) { cancelled = true; break }
             onProgress(index + 1, songs.size)
-            val audioFile = findAudioFile(context, song.title)
+            val audioFile = findAudioFile(context, song.title, song.artist)
             if (audioFile == null) {
                 missingAudio++
             } else {
@@ -138,7 +138,7 @@ object MetadataEnrichment {
         for ((index, song) in songs.withIndex()) {
             if (shouldStop()) { cancelled = true; break }
             onProgress(index + 1, songs.size)
-            val audioFile = findAudioFile(context, song.title)
+            val audioFile = findAudioFile(context, song.title, song.artist)
             if (audioFile == null) {
                 missingAudio++
             } else {

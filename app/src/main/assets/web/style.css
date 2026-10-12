@@ -159,3 +159,9 @@ code { font-family: var(--mono); background: var(--bg); padding: 1px 5px; border
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; border: 2px solid var(--panel); }
 ::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+
+/* Song-view half-step transpose buttons (see transposeControlsHtml in app.js). */
+.transpose { gap: 6px; margin: 6px 0 8px; font-size: 13px; }
+.transpose .transpose-title { color: var(--muted); margin-right: 2px; }
+.transpose button { padding: 4px 12px; font-size: 13px; }
+.transpose .transpose-amount { min-width: 2.2em; text-align: center; font-weight: 700; }

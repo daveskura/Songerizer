@@ -1,8 +1,7 @@
 package com.songerizer.data.repository
 
 import android.content.Context
-import com.songerizer.data.local.findAudioFile
-import com.songerizer.data.local.findGuitarAudioFile
+import com.songerizer.data.local.AudioDirSnapshot
 import com.songerizer.data.model.Playlist
 import com.songerizer.data.model.Song
 import java.util.concurrent.TimeUnit
@@ -42,22 +41,29 @@ object DynamicPlaylists {
     }
 
     /** All dynamic playlists with their current song counts, for mixing into a playlist list. */
-    fun getAll(context: Context, allSongs: List<Song>): List<Playlist> =
-        idsInDisplayOrder.map { id ->
-            Playlist(id = id, name = nameFor(id), songCount = songsFor(id, context, allSongs).size, isDynamic = true)
+    // The audio/ directory is listed once per call (see AudioDirSnapshot) and shared across all
+    // the playlists, rather than probing the filesystem per song per playlist.
+    fun getAll(context: Context, allSongs: List<Song>): List<Playlist> {
+        val audioDir = AudioDirSnapshot(context)
+        return idsInDisplayOrder.map { id ->
+            Playlist(id = id, name = nameFor(id), songCount = songsFor(id, audioDir, allSongs).size, isDynamic = true)
         }
+    }
 
-    fun songsFor(playlistId: Int, context: Context, allSongs: List<Song>): List<Song> = when (playlistId) {
-        ALL_SONGS_ID -> allSongs.filter { findAudioFile(context, it.title) != null }
-        NO_MP3_ID -> allSongs.filter { findAudioFile(context, it.title) == null }
+    fun songsFor(playlistId: Int, context: Context, allSongs: List<Song>): List<Song> =
+        songsFor(playlistId, AudioDirSnapshot(context), allSongs)
+
+    private fun songsFor(playlistId: Int, audioDir: AudioDirSnapshot, allSongs: List<Song>): List<Song> = when (playlistId) {
+        ALL_SONGS_ID -> allSongs.filter { audioDir.findAudioFile(it.title, it.artist) != null }
+        NO_MP3_ID -> allSongs.filter { audioDir.findAudioFile(it.title, it.artist) == null }
         NEW_SONGS_ID -> {
             val cutoff = System.currentTimeMillis() - NEW_SONG_MAX_AGE_MILLIS
             allSongs.filter { song ->
-                val mp3 = findAudioFile(context, song.title) ?: return@filter false
+                val mp3 = audioDir.findAudioFile(song.title, song.artist) ?: return@filter false
                 mp3.lastModified() >= cutoff
             }
         }
-        GUITAR_BACKING_TRACKS_ID -> allSongs.filter { findGuitarAudioFile(context, it.title) != null }
+        GUITAR_BACKING_TRACKS_ID -> allSongs.filter { audioDir.findGuitarAudioFile(it.title, it.artist) != null }
         else -> emptyList()
     }
 }

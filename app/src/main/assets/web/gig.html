@@ -45,7 +45,7 @@
   <a href="/recording-studio.html"><img class="nav-icon" src="/images/icons/recording-studio.png" alt="">Studio</a>
   <a href="/fhz.html"><img class="nav-icon" src="/images/icons/fhz.png" alt="">FHz</a>
   <a href="/shared.html"><img class="nav-icon" src="/images/icons/shared.png" alt=""><span id="sharedNavLabel">Shared</span></a>
-  <a href="/admin.html">🛠️ Admin</a>
+  <a href="/admin.html"><img class="nav-icon" src="/images/icons/admin.png" alt="">Admin</a>
   <a href="/about.html"><img class="nav-icon" src="/images/icons/about.png" alt="">About</a>
 </nav>
 <div class="wrap">
@@ -209,22 +209,24 @@ function showMode(next) {
 function renderSong() {
   const song = setList[setIndex];
   const meta = [
-    song.artist,
-    song.songKey && "Key: " + song.songKey,
-    song.capo && "Capo: " + song.capo,
-    song.tempoBpm && "Tempo: " + Math.round(song.tempoBpm) + " BPM"
-  ].filter(Boolean).map(escapeHtml).join(" &middot; ");
+    song.artist && escapeHtml(song.artist),
+    songKeyHtml(song.songKey),
+    song.capo && escapeHtml("Capo: " + song.capo),
+    song.tempoBpm && escapeHtml("Tempo: " + Math.round(song.tempoBpm) + " BPM")
+  ].filter(Boolean).join(" &middot; ");
   const next = setList[setIndex + 1];
   $("songView").innerHTML = `
     <div class="song-head">
       <div class="set-pos">${posText()}</div>
       <h1>${escapeHtml(song.title)}</h1>
       <div class="meta">${meta}</div>
+      ${transposeControlsHtml()}
     </div>
     <div class="lyrics">${renderChordedLyrics(song.content)}</div>
     ${next ? `<div id="nextUp">Next: ${escapeHtml(next.title)}</div>` : ""}
     ${savedMessage ? `<div class="msg ${savedMessageIsError ? "err" : "ok"}" id="gigMsg">${escapeHtml(savedMessage)}</div>` : ""}
   `;
+  wireTransposeControls($("songView"), song);
   // Counts as viewing it, same as opening it in Songbook.
   fetchJson("/api/songs/" + song.id + "/last-viewed", { method: "POST" }).catch(() => {});
 }
@@ -264,7 +266,7 @@ function goTo(index) {
 async function saveEdit() {
   const song = setList[setIndex];
   const body = {
-    originalTitle: song.title,
+    id: song.id,
     title: $("editTitle").value.trim(),
     artist: $("editArtist").value.trim(),
     capo: $("editCapo").value.trim(),
@@ -275,11 +277,14 @@ async function saveEdit() {
   $("editMsg").textContent = "";
   $("saveEditBtn").disabled = true;
   try {
-    await fetchJson("/api/songs", {
+    const result = await fetchJson("/api/songs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body)
     });
+    if (result.fileRenameFailures && result.fileRenameFailures.length) {
+      alert("Saved, but couldn't rename: " + result.fileRenameFailures.join(", "));
+    }
     // Swap the edit into the set in place rather than reloading the playlist, which would
     // lose a shuffled order.
     setList[setIndex] = Object.assign({}, song, {

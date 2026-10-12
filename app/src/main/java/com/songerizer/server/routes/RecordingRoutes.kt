@@ -28,7 +28,7 @@ class RecordingRoutes(
 ) {
     fun slotsStatus(id: Int): JSONObject = runBlocking {
         val song = songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
-        val slots = recordingSlots(context, song.title)
+        val slots = recordingSlots(context, song.title, song.artist)
         JSONObject().put(
             "slots",
             JSONArray(slots.mapIndexed { index, file -> JSONObject().put("slot", index + 1).put("exists", file.exists()) })
@@ -38,7 +38,7 @@ class RecordingRoutes(
     /** Boosts [upload] in place into recording slot [slot] for song [id], then deletes [upload]. */
     fun saveSlot(id: Int, slot: Int, upload: File): JSONObject = runBlocking {
         val song = songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
-        val slots = recordingSlots(context, song.title)
+        val slots = recordingSlots(context, song.title, song.artist)
         val destination = slots.getOrNull(slot - 1) ?: throw IllegalArgumentException("no such slot: $slot")
         destination.parentFile?.mkdirs()
         try {
@@ -53,7 +53,7 @@ class RecordingRoutes(
 
     fun saveGuitarTrack(id: Int, upload: File): JSONObject = runBlocking {
         val song = songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
-        val destination = guitarAudioFileFor(context, song.title)
+        val destination = guitarAudioFileFor(context, song.title, song.artist)
             ?: throw IllegalStateException("can't resolve a file name for this title")
         destination.parentFile?.mkdirs()
         try {
@@ -63,11 +63,11 @@ class RecordingRoutes(
         } finally {
             upload.delete()
         }
-        JSONObject().put("ok", true).put("hasGuitarTrack", findGuitarAudioFile(context, song.title) != null)
+        JSONObject().put("ok", true).put("hasGuitarTrack", findGuitarAudioFile(context, song.title, song.artist) != null)
     }
 
     fun slotFile(id: Int, slot: Int): File? = runBlocking {
         val song = songRepository.getById(id) ?: return@runBlocking null
-        recordingSlots(context, song.title).getOrNull(slot - 1)?.takeIf { it.exists() }
+        recordingSlots(context, song.title, song.artist).getOrNull(slot - 1)?.takeIf { it.exists() }
     }
 }

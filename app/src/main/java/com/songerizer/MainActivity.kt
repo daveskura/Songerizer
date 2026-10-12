@@ -2,7 +2,9 @@ package com.songerizer
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.graphics.BitmapFactory
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
@@ -114,6 +116,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import com.songerizer.admin.EnrichmentJobs
 import com.songerizer.admin.EnrichmentStatus
 import com.songerizer.admin.MetadataEnrichment
@@ -123,13 +130,18 @@ import com.songerizer.data.local.AppSettings
 import com.songerizer.data.local.LocalDatabase
 import com.songerizer.data.local.TempoDetector
 import com.songerizer.data.local.audioFileFor
+import com.songerizer.data.local.AudioDirSnapshot
 import com.songerizer.data.local.findAudioFile
 import com.songerizer.data.local.findGuitarAudioFile
 import com.songerizer.data.local.guitarAudioFileFor
 import com.songerizer.data.local.recordingSlots
+import com.songerizer.data.local.renameSongFiles
 import com.songerizer.data.model.Playlist
 import com.songerizer.data.model.SavedFrequency
 import com.songerizer.data.model.Song
+import com.songerizer.data.model.transposeChord
+import com.songerizer.data.model.transposeContent
+import com.songerizer.data.model.transposeLabel
 import com.songerizer.data.remote.ClaudeClient
 import com.songerizer.data.remote.GeminiClient
 import com.songerizer.data.remote.YouTubeSearchResult
@@ -144,6 +156,7 @@ import com.songerizer.data.repository.SongMatch
 import com.songerizer.data.repository.SongRepository
 import com.songerizer.data.repository.StatsRepository
 import com.songerizer.ml.MiniLmEmbedder
+import com.songerizer.playback.CarAudioService
 import com.songerizer.server.AppServerService
 import com.songerizer.server.AppServerState
 import com.songerizer.ui.theme.SongerizerTheme
@@ -203,13 +216,14 @@ private enum class MenuOption(
     SIMON("Songbook", R.drawable.menu_simon, iconKey = "songbook"),
     DYLAN("Write A Song", R.drawable.menu_dylan, iconKey = "dylan"),
     KASEM("DJ Bees", R.drawable.menu_kasem, iconKey = "kasem"),
+    CAR_AUDIO("Car Audio", R.drawable.menu_car_audio, iconKey = "car-audio"),
     GIG("The Gig", R.drawable.menu_gig, iconKey = "gig"),
     ROCKYOKIE("Search YouTube", R.drawable.menu_rockyokie, iconKey = "rockyokie"),
     RECORDING_STUDIO("Recording Studio", R.drawable.menu_recording_studio, iconKey = "recording-studio"),
     EINSTEIN("Playlist Maker", R.drawable.menu_einstein, iconKey = "playlists"),
     FHZ("FHz", R.drawable.menu_fhz, iconKey = "fhz"),
     ABOUT("About", R.drawable.menu_about, iconKey = "about"),
-    ADMIN("Admin")
+    ADMIN("Admin", R.drawable.menu_admin, iconKey = "admin")
 }
 
 @Composable
@@ -267,6 +281,12 @@ fun SongerizerApp(
             modifier = modifier
         )
         MenuOption.KASEM -> KasemScreen(
+            songRepository = songRepository,
+            playlistRepository = playlistRepository,
+            onBack = { currentScreen = null },
+            modifier = modifier
+        )
+        MenuOption.CAR_AUDIO -> CarAudioScreen(
             songRepository = songRepository,
             playlistRepository = playlistRepository,
             onBack = { currentScreen = null },
@@ -441,6 +461,12 @@ private val ABOUT_ENTRIES = listOf(
         "DJ Bees is the “content from the internet, but make it usable” wizard. Search on " +
             "YouTube by artist, title, partial lyrics, and more—then convert to MP3 so it can " +
             "live on your mobile device where it belongs."
+    ),
+    AboutEntry(
+        "Car Audio",
+        "Car Audio is DJ Bees for the road. Pick a playlist and it plays over your car's " +
+            "Bluetooth—song titles and artists show up on the dash, and the steering-wheel " +
+            "buttons skip, go back, play and pause, no phone-fiddling required."
     ),
     AboutEntry(
         "The Gig",
@@ -1115,12 +1141,12 @@ private fun KasemScreen(
         // Songs pulled in via the Guitar Backing Tracks playlist play their hand-copied
         // "_guitar" track; fall back to the full mix if that file has since gone missing.
         var audioFile = if (song.id in guitarTrackSongIds) {
-            findGuitarAudioFile(context, song.title) ?: findAudioFile(context, song.title)
+            findGuitarAudioFile(context, song.title, song.artist) ?: findAudioFile(context, song.title, song.artist)
         } else {
-            findAudioFile(context, song.title)
+            findAudioFile(context, song.title, song.artist)
         }
         if (audioFile == null) {
-            val destination = audioFileFor(context, song.title)
+            val destination = audioFileFor(context, song.title, song.artist)
             if (destination != null) {
                 val query = listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" ")
                 val topResult = searchYouTube(query).getOrNull()?.firstOrNull()
@@ -1316,7 +1342,323 @@ private fun KasemScreen(
     }
 }
 
-/** The tap-a-playlist list shared by DJ Bees and The Gig, including its loading/empty states. */
+/**
+ * Car Audio: DJ Bees' pick-a-playlist-and-go, but played through CarAudioService's MediaSession
+ * so a car's Bluetooth head unit shows what's playing and its steering-wheel buttons control it.
+ * This screen never owns a player -- it reads from and sends to a MediaController -- so a skip
+ * from the steering wheel shows up here too, and playback outlives the screen: leaving via the
+ * menu button keeps the music going, and coming back picks the running queue back up.
+ *
+ * Only songs with an MP3 already on the device get queued. There are no on-the-fly YouTube
+ * downloads like DJ Bees has: a car's connection is unreliable, and the whole queue is handed
+ * to the session (and so to the car) up front.
+ */
+@Composable
+private fun CarAudioScreen(
+    songRepository: SongRepository,
+    playlistRepository: PlaylistRepository,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    var isLoadingPlaylists by remember { mutableStateOf(true) }
+    // Needed to resolve dynamic playlists' membership (same as DJ Bees).
+    var allSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var shuffle by remember { mutableStateOf(true) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var isStarting by remember { mutableStateOf(false) }
+
+    var controller by remember { mutableStateOf<MediaController?>(null) }
+    // Mirrors of the session's state, refreshed by the listener below on every player event --
+    // including ones the car caused.
+    var queue by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var queueIndex by remember { mutableStateOf(0) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(false) }
+    var playlistName by remember { mutableStateOf("") }
+    var nowPlaying by remember { mutableStateOf(MediaMetadata.EMPTY) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        val songs = songRepository.getAllSongs("title COLLATE NOCASE")
+        allSongs = songs
+        playlists = DynamicPlaylists.getAll(context, songs) + playlistRepository.getAllPlaylists()
+        isLoadingPlaylists = false
+    }
+
+    DisposableEffect(Unit) {
+        val token = SessionToken(context, ComponentName(context, CarAudioService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        future.addListener(
+            { controller = runCatching { future.get() }.getOrNull() },
+            ContextCompat.getMainExecutor(context)
+        )
+        // Only disconnects this screen; the service keeps playing if it was.
+        onDispose { MediaController.releaseFuture(future) }
+    }
+
+    DisposableEffect(controller) {
+        val c = controller ?: return@DisposableEffect onDispose {}
+        fun sync() {
+            queue = List(c.mediaItemCount) { c.getMediaItemAt(it) }
+            queueIndex = c.currentMediaItemIndex
+            isPlaying = c.isPlaying
+            isBuffering = c.playbackState == Player.STATE_BUFFERING
+            playlistName = c.playlistMetadata.title?.toString().orEmpty()
+            nowPlaying = c.mediaMetadata
+        }
+        sync()
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) = sync()
+        }
+        c.addListener(listener)
+        onDispose { c.removeListener(listener) }
+    }
+
+    fun startCarAudio(playlist: Playlist) {
+        if (controller == null) {
+            statusMessage = "Still connecting to the player — try again in a moment."
+            return
+        }
+        isStarting = true
+        statusMessage = null
+        scope.launch {
+            val songs = if (DynamicPlaylists.isDynamic(playlist.id)) {
+                DynamicPlaylists.songsFor(playlist.id, context, allSongs)
+            } else {
+                playlistRepository.getSongsForPlaylist(playlist.id)
+            }
+            // Songs pulled in via the Guitar Backing Tracks playlist play their "_guitar" track,
+            // falling back to the full mix (same rule as DJ Bees).
+            val isGuitarPlaylist = playlist.id == DynamicPlaylists.GUITAR_BACKING_TRACKS_ID
+            val playable = withContext(Dispatchers.IO) {
+                val audioDir = AudioDirSnapshot(context)
+                songs.mapNotNull { song ->
+                    val file = (if (isGuitarPlaylist) audioDir.findGuitarAudioFile(song.title, song.artist) else null)
+                        ?: audioDir.findAudioFile(song.title, song.artist)
+                    file?.let { song to it }
+                }
+            }
+            isStarting = false
+            val c = controller ?: return@launch
+            if (playable.isEmpty()) {
+                statusMessage = if (songs.isEmpty()) {
+                    "That playlist has no songs."
+                } else {
+                    "None of that playlist's songs have an MP3 on this device."
+                }
+                return@launch
+            }
+            val ordered = if (shuffle) playable.shuffled() else playable
+            val items = ordered.mapIndexed { index, (song, file) ->
+                carAudioMediaItem(song, file, position = index + 1, total = ordered.size)
+            }
+            c.setPlaylistMetadata(MediaMetadata.Builder().setTitle(playlist.name).build())
+            // Wraps around at either end, like DJ Bees' Prev/Next.
+            c.repeatMode = Player.REPEAT_MODE_ALL
+            c.setMediaItems(items, 0, 0L)
+            c.prepare()
+            c.play()
+            val skipped = songs.size - playable.size
+            if (skipped > 0) {
+                statusMessage = if (skipped == 1) {
+                    "Skipped 1 song with no MP3 on this device."
+                } else {
+                    "Skipped $skipped songs with no MP3 on this device."
+                }
+            }
+        }
+    }
+
+    fun togglePlay() {
+        val c = controller ?: return
+        if (c.isPlaying) {
+            c.pause()
+        } else {
+            if (c.playbackState == Player.STATE_IDLE) c.prepare()
+            c.play()
+        }
+    }
+
+    // Stop = drop back to the start of the current track, not paused mid-song (matches DJ Bees,
+    // where Play after Stop restarts the track).
+    fun stopPlayback() {
+        val c = controller ?: return
+        c.stop()
+        c.seekToDefaultPosition()
+    }
+
+    fun backToPlaylists() {
+        controller?.run {
+            stop()
+            clearMediaItems()
+        }
+        statusMessage = null
+    }
+
+    if (queue.isEmpty()) {
+        Column(modifier = modifier.fillMaxHeight()) {
+            Text(
+                text = "Car Audio",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            Text(
+                "Pick a playlist to play over your car's Bluetooth.",
+                fontSize = 16.sp,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+
+            PlaylistPickerList(
+                playlists = playlists,
+                isLoading = isLoadingPlaylists || isStarting,
+                onPick = { startCarAudio(it) },
+                modifier = Modifier.weight(1f)
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clickable { shuffle = !shuffle }
+                    .padding(bottom = 8.dp)
+            ) {
+                Checkbox(checked = shuffle, onCheckedChange = null)
+                Text("Shuffle", fontSize = 16.sp)
+            }
+
+            statusMessage?.let {
+                Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
+            }
+
+            BottomActionBar(onBack = onBack)
+        }
+        return
+    }
+
+    Column(modifier = modifier.fillMaxHeight()) {
+        Text(
+            text = "Car Audio: $playlistName",
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        Text("Now Playing", fontSize = 14.sp, color = Color.Gray)
+        Text(
+            text = when {
+                isBuffering -> "Loading…"
+                nowPlaying.title != null -> nowPlaying.title.toString()
+                else -> "—"
+            },
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = nowPlaying.artist?.toString().orEmpty(),
+            fontSize = 16.sp,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+
+        statusMessage?.let {
+            Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IconActionButton(IconAction("⏮", "Previous track") { controller?.seekToPreviousMediaItem() })
+            IconActionButton(
+                IconAction(
+                    glyph = if (isPlaying) "⏸" else "▶",
+                    description = if (isPlaying) "Pause" else "Play"
+                ) { togglePlay() }
+            )
+            IconActionButton(IconAction("■", "Stop") { stopPlayback() })
+            IconActionButton(IconAction("⏭", "Next track") { controller?.seekToNextMediaItem() })
+        }
+        Text(
+            "Your car's steering-wheel and dash controls work too once it's connected over Bluetooth.",
+            fontSize = 12.sp,
+            color = Color.Gray,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+
+        Text(
+            text = "Queue (${queueIndex + 1}/${queue.size})",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            itemsIndexed(queue) { index, item ->
+                Text(
+                    text = item.mediaMetadata.title?.toString().orEmpty(),
+                    fontSize = 16.sp,
+                    fontWeight = if (index == queueIndex) FontWeight.Bold else FontWeight.Normal,
+                    color = if (index == queueIndex) Color(0xFF64B5F6) else Color.Unspecified,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        // Tap jumps there (keeping the current play/pause state); long-press
+                        // jumps there and plays.
+                        .combinedClickable(
+                            onClick = { controller?.seekToDefaultPosition(index) },
+                            onLongClick = {
+                                controller?.run {
+                                    seekToDefaultPosition(index)
+                                    if (playbackState == Player.STATE_IDLE) prepare()
+                                    play()
+                                }
+                            }
+                        )
+                        .padding(vertical = 4.dp)
+                )
+            }
+        }
+
+        BottomActionBar(
+            onBack = { backToPlaylists() },
+            backLabel = "Playlists",
+            actions = listOf(IconAction("🏠", "Main menu (keeps playing)") { onBack() }),
+            modifier = Modifier.padding(top = 8.dp)
+        )
+    }
+}
+
+/**
+ * One Car Audio queue entry. This metadata is what the session publishes to the car over
+ * Bluetooth. Anything left null here (notably cover art) is filled in by ExoPlayer from the
+ * MP3's own ID3 tags. The URI is also stashed in requestMetadata for CarAudioService's
+ * onAddMediaItems.
+ */
+private fun carAudioMediaItem(song: Song, file: File, position: Int, total: Int): MediaItem {
+    val uri = file.toUri()
+    return MediaItem.Builder()
+        .setMediaId(song.id.toString())
+        .setUri(uri)
+        .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(song.title)
+                .setArtist(song.artist.ifBlank { null })
+                .setAlbumTitle(song.album)
+                .setAlbumArtist(song.albumArtist)
+                .setGenre(song.genre)
+                .setRecordingYear(song.year)
+                // Queue position rather than the album's track number -- it's what the car
+                // shows as "track 3 of 20".
+                .setTrackNumber(position)
+                .setTotalTrackCount(total)
+                .setIsPlayable(true)
+                .setIsBrowsable(false)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                .build()
+        )
+        .build()
+}
+
+/** The tap-a-playlist list shared by DJ Bees, Car Audio and The Gig, including its loading/empty states. */
 @Composable
 private fun PlaylistPickerList(
     playlists: List<Playlist>,
@@ -1477,7 +1819,7 @@ private fun GigScreen(
     // Counts as viewing it, same as opening it from Songbook -- keeps Songbook's
     // recently-viewed / never-viewed sorts honest.
     LaunchedEffect(currentSong.id) {
-        songRepository.updateLastViewed(currentSong.title)
+        songRepository.updateLastViewed(currentSong.id)
     }
 
     fun goTo(index: Int) {
@@ -2860,7 +3202,7 @@ private fun RockyokieScreen(
                     isSaving = true
                     statusMessage = null
                     scope.launch {
-                        val audioFile = audioFileFor(context, title)
+                        val audioFile = audioFileFor(context, title, artist)
                         if (audioFile == null) {
                             statusMessage = "Save failed: couldn't resolve a file name for this title"
                             isSaving = false
@@ -2870,7 +3212,7 @@ private fun RockyokieScreen(
                             .onSuccess {
                                 try {
                                     val songId = songRepository.upsertSong(
-                                        originalTitle = null,
+                                        songId = null,
                                         title = title,
                                         artist = artist,
                                         capo = capo,
@@ -2952,6 +3294,10 @@ private fun DylanScreen(
     modifier: Modifier = Modifier
 ) {
     val originalTitle = remember(songToEdit) { songToEdit?.title }
+    // The song as last saved -- so a second save after a rename moves files from the name the
+    // first save gave them, not songToEdit's original one.
+    var savedSong by remember(songToEdit) { mutableStateOf(songToEdit) }
+    val context = LocalContext.current
     var title by remember(songToEdit) { mutableStateOf(songToEdit?.title ?: "") }
     var capo by remember(songToEdit) { mutableStateOf(songToEdit?.capo ?: "") }
     var artist by remember(songToEdit) { mutableStateOf(songToEdit?.artist ?: "") }
@@ -2991,7 +3337,7 @@ private fun DylanScreen(
                     onClick = {
                         isDeleting = true
                         scope.launch {
-                            songRepository.deleteSong(originalTitle)
+                            songRepository.deleteSong(songToEdit.id)
                             einsteinRepository.deleteEmbedding(songToEdit.id)
                             isDeleting = false
                             showDeleteDialog = false
@@ -3105,11 +3451,12 @@ private fun DylanScreen(
                     isSaving = true
                     scope.launch {
                         try {
-                            saveSongWithEmbedding(
+                            val (_, fileRenameFailures) = saveSongWithEmbedding(
+                                context = context,
                                 songRepository = songRepository,
                                 einsteinRepository = einsteinRepository,
                                 miniLmEmbedder = miniLmEmbedder,
-                                original = songToEdit,
+                                original = savedSong,
                                 title = title,
                                 artist = artist,
                                 capo = capo,
@@ -3122,8 +3469,14 @@ private fun DylanScreen(
                                 artist = ""
                                 rank = ""
                                 content = ""
+                            } else {
+                                savedSong = savedSong?.copy(title = title, artist = artist, capo = capo, content = content, rank = rank)
                             }
-                            statusMessage = "Saved."
+                            statusMessage = if (fileRenameFailures.isEmpty()) {
+                                "Saved."
+                            } else {
+                                "Saved, but couldn't rename: ${fileRenameFailures.joinToString()}"
+                            }
                         } catch (e: Exception) {
                             statusMessage = "Save failed: ${e.message}"
                         } finally {
@@ -3164,11 +3517,13 @@ private fun DylanScreen(
 }
 
 /**
- * Upserts a song row (renaming it if [title] differs from [original]'s) and refreshes its
+ * Upserts a song row (renaming it if [title] differs from [original]'s), moves its mp3/guitar
+ * track/recordings to match a new title or artist (see renameSongFiles), and refreshes its
  * semantic-search embedding so Songbook search reflects the edit. Shared by Write A Song and
- * The Gig's quick edit. Returns the song's id.
+ * The Gig's quick edit. Returns the song's id and any files that couldn't be renamed.
  */
 private suspend fun saveSongWithEmbedding(
+    context: Context,
     songRepository: SongRepository,
     einsteinRepository: EinsteinRepository,
     miniLmEmbedder: () -> MiniLmEmbedder,
@@ -3178,15 +3533,23 @@ private suspend fun saveSongWithEmbedding(
     capo: String,
     content: String,
     rank: String
-): Int {
+): Pair<Int, List<String>> {
     val songId = songRepository.upsertSong(
-        originalTitle = original?.title,
+        songId = original?.id,
         title = title,
         artist = artist,
         capo = capo,
         content = content,
         rank = rank
     )
+    val fileRenameFailures = if (original != null) {
+        val includeTitleOnlyFiles = !songRepository.otherSongSharesFileTitle(songId, original.title)
+        withContext(Dispatchers.IO) {
+            renameSongFiles(context, original.title, original.artist, title, artist, includeTitleOnlyFiles)
+        }
+    } else {
+        emptyList()
+    }
     val embedding = withContext(Dispatchers.Default) {
         miniLmEmbedder().embedSong(
             title = title,
@@ -3203,13 +3566,15 @@ private suspend fun saveSongWithEmbedding(
         )
     }
     einsteinRepository.upsertEmbedding(songId, embedding)
-    return songId
+    return songId to fileRenameFailures
 }
 
 /**
- * The Gig's in-place edit form: the same fields as Write A Song's edit mode, minus its
- * extras (delete, Gemini, chord progressions), for fixing a chord or a line mid-set without
- * leaving the set list. [onDone] gets the updated song on save, or null on cancel.
+ * In-place edit form used by The Gig and Songbook: the same fields as Write A Song's edit mode,
+ * minus its extras (delete, Gemini, chord progressions), for fixing a title, chord or line
+ * without leaving the song. [onDone] gets the updated song on save, or null on cancel.
+ * [onOpenFullEditor], when given, adds a button that jumps to Write A Song for those extras
+ * (unsaved changes here are dropped).
  */
 @Composable
 private fun SongQuickEditor(
@@ -3218,7 +3583,8 @@ private fun SongQuickEditor(
     einsteinRepository: EinsteinRepository,
     miniLmEmbedder: () -> MiniLmEmbedder,
     onDone: (Song?) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenFullEditor: (() -> Unit)? = null
 ) {
     var title by remember(song.id) { mutableStateOf(song.title) }
     var artist by remember(song.id) { mutableStateOf(song.artist) }
@@ -3228,13 +3594,15 @@ private fun SongQuickEditor(
     var isSaving by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     fun save() {
         isSaving = true
         statusMessage = null
         scope.launch {
             try {
-                saveSongWithEmbedding(
+                val (_, fileRenameFailures) = saveSongWithEmbedding(
+                    context = context,
                     songRepository = songRepository,
                     einsteinRepository = einsteinRepository,
                     miniLmEmbedder = miniLmEmbedder,
@@ -3245,6 +3613,13 @@ private fun SongQuickEditor(
                     content = content,
                     rank = rank
                 )
+                if (fileRenameFailures.isNotEmpty()) {
+                    android.widget.Toast.makeText(
+                        context,
+                        "Saved, but couldn't rename: ${fileRenameFailures.joinToString()}",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
                 onDone(song.copy(title = title, artist = artist, capo = capo, content = content, rank = rank))
             } catch (e: Exception) {
                 statusMessage = "Save failed: ${e.message}"
@@ -3299,14 +3674,19 @@ private fun SongQuickEditor(
         BottomActionBar(
             onBack = { onDone(null) },
             backLabel = "Cancel",
-            actions = listOf(
-                IconAction(
-                    glyph = "💾",
-                    description = "Save",
-                    enabled = title.isNotBlank() && !isSaving,
-                    isLoading = isSaving
-                ) { save() }
-            )
+            actions = buildList {
+                add(
+                    IconAction(
+                        glyph = "💾",
+                        description = "Save",
+                        enabled = title.isNotBlank() && !isSaving,
+                        isLoading = isSaving
+                    ) { save() }
+                )
+                if (onOpenFullEditor != null) {
+                    add(IconAction(glyph = "📝", description = "Full editor", enabled = !isSaving) { onOpenFullEditor() })
+                }
+            }
         )
     }
 }
@@ -3442,6 +3822,7 @@ fun SongListScreen(
     var searchPrompt by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
     var searchStatusMessage by remember { mutableStateOf<String?>(null) }
+    var isEditingSelected by remember(selectedSong?.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
@@ -3464,11 +3845,31 @@ fun SongListScreen(
         }
     }
 
+    if (selectedSong != null && isEditingSelected) {
+        SongQuickEditor(
+            song = selectedSong,
+            songRepository = songRepository,
+            einsteinRepository = einsteinRepository,
+            miniLmEmbedder = miniLmEmbedder,
+            onDone = { updated ->
+                isEditingSelected = false
+                if (updated != null) {
+                    // Swap the edit into the current results so the list shows it on Back.
+                    songs = songs.map { if (it.id == updated.id) updated else it }
+                    onSelectedSongChange(updated)
+                }
+            },
+            onOpenFullEditor = { onEditSong(selectedSong) },
+            modifier = modifier.fillMaxHeight()
+        )
+        return
+    }
+
     if (selectedSong != null) {
         SongDetailScreen(
             song = selectedSong,
             onBack = { onSelectedSongChange(null) },
-            onEdit = onEditSong,
+            onEdit = { isEditingSelected = true },
             modifier = modifier
         )
         return
@@ -3504,7 +3905,7 @@ fun SongListScreen(
                         .fillMaxWidth()
                         .clickable {
                             scope.launch {
-                                songRepository.updateLastViewed(song.title)
+                                songRepository.updateLastViewed(song.id)
                                 onSelectedSongChange(song)
                             }
                         }
@@ -3660,6 +4061,10 @@ private fun SongPerformanceView(song: Song, modifier: Modifier = Modifier) {
         // Incremented on every touch of the lyrics area; restarting the LaunchedEffect below
         // so any touch (tap or drag-to-reposition) restarts the countdown from scratch.
         var touchCount by remember { mutableStateOf(0) }
+        // Half-step chord shift from the transpose buttons -- view-only, so it resets to 0 when
+        // moving to another song and the stored content is never touched.
+        var semitones by remember { mutableStateOf(0) }
+        val content = remember(song.content, semitones) { transposeContent(song.content, semitones) }
         val density = LocalDensity.current
 
         LaunchedEffect(touchCount) {
@@ -3685,11 +4090,33 @@ private fun SongPerformanceView(song: Song, modifier: Modifier = Modifier) {
             Text(text = song.title, fontSize = 24.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(bottom = 4.dp))
             Text(
-                text = "${song.artist}  •  Key: ${song.songKey}  •  Capo: ${song.capo}" +
+                text = "${song.artist}  •  Key: ${transposeChord(song.songKey, semitones)}  •  Capo: ${song.capo}" +
                     (song.tempoBpm?.let { "  •  Tempo: ${it.roundToInt()} BPM" } ?: ""),
                 fontSize = 16.sp,
-                modifier = Modifier.padding(bottom = 8.dp)
+                modifier = Modifier.padding(bottom = 4.dp)
             )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(bottom = 4.dp)
+            ) {
+                Text(text = "Transpose", fontSize = 14.sp, modifier = Modifier.padding(end = 8.dp))
+                OutlinedButton(onClick = { semitones-- }, contentPadding = PaddingValues(horizontal = 12.dp)) {
+                    Text("− ½")
+                }
+                Text(
+                    text = transposeLabel(semitones).ifEmpty { "0" },
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.width(40.dp)
+                )
+                OutlinedButton(onClick = { semitones++ }, contentPadding = PaddingValues(horizontal = 12.dp)) {
+                    Text("+ ½")
+                }
+                if (semitones != 0) {
+                    TextButton(onClick = { semitones = 0 }) { Text("Reset") }
+                }
+            }
             when (scrollMode) {
                 ScrollMode.COUNTDOWN -> Text(
                     text = "Auto-scroll starting in $countdownSeconds…",
@@ -3722,7 +4149,7 @@ private fun SongPerformanceView(song: Song, modifier: Modifier = Modifier) {
                     }
                     .padding(top = 4.dp)
             ) {
-                song.content.lines().forEach { rawLine ->
+                content.lines().forEach { rawLine ->
                     if (rawLine.contains(Regex("""\[[^]]+]"""))) {
                         ChordLine(rawLine)
                     } else {
@@ -3744,8 +4171,8 @@ fun SongDetailScreen(
 ) {
     val context = LocalContext.current
 
-    var audioFile by remember(song.id) { mutableStateOf(findAudioFile(context, song.title)) }
-    val guitarAudioFile = remember(song.id) { findGuitarAudioFile(context, song.title) }
+    var audioFile by remember(song.id) { mutableStateOf(findAudioFile(context, song.title, song.artist)) }
+    val guitarAudioFile = remember(song.id) { findGuitarAudioFile(context, song.title, song.artist) }
     var useGuitarVersion by remember(song.id) { mutableStateOf(audioFile == null && guitarAudioFile != null) }
     var mediaPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
     var isPlayingAudio by remember(song.id) { mutableStateOf(false) }
@@ -3786,7 +4213,7 @@ fun SongDetailScreen(
                     downloadStatusMessage = "Search failed: ${searchResult.exceptionOrNull()?.message}"
                 topResult == null -> downloadStatusMessage = "No results found on YouTube."
                 else -> {
-                    val destination = audioFileFor(context, song.title)
+                    val destination = audioFileFor(context, song.title, song.artist)
                     if (destination == null) {
                         downloadStatusMessage = "Couldn't resolve a file name for this title"
                     } else {
@@ -4298,15 +4725,15 @@ private fun RecordingSessionScreen(
     var recorder by remember(song.id) { mutableStateOf<MediaRecorder?>(null) }
     val tempFile = remember(song.id) { File(context.cacheDir, "recording_studio_temp.m4a") }
     var statusMessage by remember(song.id) { mutableStateOf<String?>(null) }
-    var slotFiles by remember(song.id) { mutableStateOf(recordingSlots(context, song.title)) }
+    var slotFiles by remember(song.id) { mutableStateOf(recordingSlots(context, song.title, song.artist)) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var playingSlot by remember(song.id) { mutableStateOf<File?>(null) }
     var slotPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
-    val songAudioFile = remember(song.id) { findAudioFile(context, song.title) }
+    val songAudioFile = remember(song.id) { findAudioFile(context, song.title, song.artist) }
     var songAudioPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
     var isSongAudioPlaying by remember(song.id) { mutableStateOf(false) }
 
-    var guitarTrackFile by remember(song.id) { mutableStateOf(findGuitarAudioFile(context, song.title)) }
+    var guitarTrackFile by remember(song.id) { mutableStateOf(findGuitarAudioFile(context, song.title, song.artist)) }
     var guitarPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
     var isGuitarPlaying by remember(song.id) { mutableStateOf(false) }
 
@@ -4435,7 +4862,7 @@ private fun RecordingSessionScreen(
             tempFile.delete()
             recordingState = RecordingState.IDLE
             statusMessage = "Saved to ${slot.name}."
-            slotFiles = recordingSlots(context, song.title)
+            slotFiles = recordingSlots(context, song.title, song.artist)
         }
     }
 
@@ -4480,7 +4907,7 @@ private fun RecordingSessionScreen(
     }
 
     fun saveBackingTrack() {
-        val destination = guitarAudioFileFor(context, song.title) ?: return
+        val destination = guitarAudioFileFor(context, song.title, song.artist) ?: return
         destination.parentFile?.mkdirs()
         backingStatusMessage = "Saving..."
         scope.launch {
@@ -4494,7 +4921,7 @@ private fun RecordingSessionScreen(
             backingTempFile.delete()
             backingRecordingState = RecordingState.IDLE
             backingStatusMessage = "Backing track saved."
-            guitarTrackFile = findGuitarAudioFile(context, song.title)
+            guitarTrackFile = findGuitarAudioFile(context, song.title, song.artist)
         }
     }
 

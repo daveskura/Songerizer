@@ -45,14 +45,14 @@ class YouTubeRoutes(
         val capo = body.optString("capo", "")
         val content = body.optString("content", "")
 
-        val destination = audioFileFor(context, title)
+        val destination = audioFileFor(context, title, artist)
             ?: return@runBlocking JSONObject().put("ok", false).put("message", "can't resolve a file name for this title")
         downloadYouTubeAudio(url, destination).getOrElse {
             return@runBlocking JSONObject().put("ok", false).put("message", "Download failed: ${it.message}")
         }
 
         val songId = try {
-            songRepository.upsertSong(originalTitle = null, title = title, artist = artist, capo = capo, content = content)
+            songRepository.upsertSong(songId = null, title = title, artist = artist, capo = capo, content = content)
         } catch (e: Exception) {
             return@runBlocking JSONObject().put("ok", false).put("message", "Saved audio, but DB save failed: ${e.message}")
         }
@@ -64,10 +64,10 @@ class YouTubeRoutes(
     /** Kasem's fallback: if [id] has no local audio yet, search+download the top hit for it. */
     fun fetchAudioForSong(id: Int): JSONObject = runBlocking {
         val song = songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
-        if (findAudioFile(context, song.title) != null || findGuitarAudioFile(context, song.title) != null) {
+        if (findAudioFile(context, song.title, song.artist) != null || findGuitarAudioFile(context, song.title, song.artist) != null) {
             return@runBlocking JSONObject().put("ok", true).put("alreadyHadAudio", true)
         }
-        val destination = audioFileFor(context, song.title)
+        val destination = audioFileFor(context, song.title, song.artist)
             ?: return@runBlocking JSONObject().put("ok", false).put("message", "can't resolve a file name for this title")
         val searchQuery = listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" ")
         val topResult = searchYouTube(searchQuery).getOrNull()?.firstOrNull()

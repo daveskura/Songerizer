@@ -45,7 +45,7 @@
   <a href="/recording-studio.html"><img class="nav-icon" src="/images/icons/recording-studio.png" alt="">Studio</a>
   <a href="/fhz.html"><img class="nav-icon" src="/images/icons/fhz.png" alt="">FHz</a>
   <a href="/shared.html" class="active"><img class="nav-icon" src="/images/icons/shared.png" alt=""><span id="sharedNavLabel">Shared</span></a>
-  <a href="/admin.html">🛠️ Admin</a>
+  <a href="/admin.html"><img class="nav-icon" src="/images/icons/admin.png" alt="">Admin</a>
   <a href="/about.html"><img class="nav-icon" src="/images/icons/about.png" alt="">About</a>
 </nav>
 <div class="wrap">
@@ -91,8 +91,11 @@ document.addEventListener("pointerdown", (e) => {
 function renderSong(song) {
   stopAutoScroll();
   window.scrollTo(0, 0);
-  const meta = [song.artist, song.songKey && "Key: " + song.songKey, song.capo && "Capo: " + song.capo]
-    .filter(Boolean).map(escapeHtml).join(" &middot; ");
+  const meta = [
+    song.artist && escapeHtml(song.artist),
+    songKeyHtml(song.songKey),
+    song.capo && escapeHtml("Capo: " + song.capo)
+  ].filter(Boolean).join(" &middot; ");
   $("content").className = "";
   $("content").innerHTML = `
     <div class="song-head">
@@ -102,9 +105,11 @@ function renderSong(song) {
       </div>
       <h1>${escapeHtml(song.title)}</h1>
       <div class="meta">${meta}</div>
+      ${transposeControlsHtml()}
     </div>
     <div class="lyrics">${renderChordedLyrics(song.content)}</div>
   `;
+  wireTransposeControls($("content"), song);
   $("unshareBtn").onclick = async () => {
     await fetchJson("/api/shared-song", { method: "DELETE" }).catch(() => {});
     refresh();

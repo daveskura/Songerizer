@@ -18,7 +18,7 @@
   <a href="/recording-studio.html"><img class="nav-icon" src="/images/icons/recording-studio.png" alt="">Studio</a>
   <a href="/fhz.html"><img class="nav-icon" src="/images/icons/fhz.png" alt="">FHz</a>
   <a href="/shared.html"><img class="nav-icon" src="/images/icons/shared.png" alt=""><span id="sharedNavLabel">Shared</span></a>
-  <a href="/admin.html">🛠️ Admin</a>
+  <a href="/admin.html"><img class="nav-icon" src="/images/icons/admin.png" alt="">Admin</a>
   <a href="/about.html"><img class="nav-icon" src="/images/icons/about.png" alt="">About</a>
 </nav>
 <div class="wrap">
@@ -108,7 +108,7 @@ async function refreshList() {
 
 async function saveEdit() {
   const body = {
-    originalTitle: editing.originalTitle,
+    id: editing.id,
     title: $("editTitle").value.trim(),
     artist: $("editArtist").value.trim(),
     capo: $("editCapo").value.trim(),
@@ -123,6 +123,9 @@ async function saveEdit() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body)
     });
+    if (result.fileRenameFailures && result.fileRenameFailures.length) {
+      alert("Saved, but couldn't rename: " + result.fileRenameFailures.join(", "));
+    }
     editing = null;
     await refreshList();
     await selectSong(result.id);
@@ -208,8 +211,9 @@ function renderDetail() {
   $("detail").innerHTML = `
     <h2 style="text-transform:none;letter-spacing:0;color:var(--text);font-size:18px">${escapeHtml(s.title)}</h2>
     <div class="sub" style="margin-bottom:8px">
-      ${escapeHtml(s.artist || "")}${s.songKey ? " &middot; Key: " + escapeHtml(s.songKey) : ""}${s.capo ? " &middot; Capo: " + escapeHtml(s.capo) : ""}
+      ${escapeHtml(s.artist || "")}${s.songKey ? " &middot; " + songKeyHtml(s.songKey) : ""}${s.capo ? " &middot; Capo: " + escapeHtml(s.capo) : ""}
     </div>
+    ${transposeControlsHtml()}
     <div class="row" style="margin-bottom:12px">
       <button id="playBtn">▶ Play</button>
       <button id="editBtn" class="secondary">✏️ Edit</button>
@@ -218,6 +222,7 @@ function renderDetail() {
   `;
   $("playBtn").onclick = () => play(s);
   $("editBtn").onclick = () => startEdit(s);
+  wireTransposeControls($("detail"), s);
 }
 $("newSongBtn").onclick = () => startNew();
 

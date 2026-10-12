@@ -80,6 +80,65 @@ function renderChordedLyrics(content) {
   }).join("");
 }
 
+// Half-step chord transpose for the song views -- view-only, mirrors the native app's
+// ChordTranspose.kt. Brackets also hold section labels ("[Chorus]", "[Riff 2 x2]"), so only
+// text that parses as a whole chord is shifted; anything else is left as written.
+const CHORD_SUFFIX = String.raw`(?:maj|min|mi|m|M|dim|aug|sus|[Aa]dd(?:[A-G][#b]?)?|no|[0-9]|\+|\(|\)|[#b](?=[0-9]))*`;
+const CHORD_RE = new RegExp(String.raw`^[A-Ga-g][#b]?${CHORD_SUFFIX}(?:/[A-G][#b]?${CHORD_SUFFIX})?$`);
+const SHARP_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const FLAT_NAMES = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"];
+const NATURAL_PITCH = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+
+// Spelled with flats when the original root was a flat, otherwise sharps; lowercase root stays lowercase.
+function transposeChord(chord, semitones) {
+  const trimmed = (chord || "").trim();
+  if (semitones % 12 === 0 || !CHORD_RE.test(trimmed)) return chord;
+  const names = trimmed[1] === "b" ? FLAT_NAMES : SHARP_NAMES;
+  return trimmed.replace(/(^|\/|[Aa]dd)([A-Ga-g])([#b]?)/g, (_, prefix, letter, accidental) => {
+    const pitch = NATURAL_PITCH[letter.toUpperCase()] + (accidental === "#" ? 1 : accidental === "b" ? -1 : 0) + semitones;
+    const name = names[((pitch % 12) + 12) % 12];
+    return prefix + (letter === letter.toLowerCase() ? name.toLowerCase() : name);
+  });
+}
+
+function transposeContent(content, semitones) {
+  if (semitones % 12 === 0) return content || "";
+  return (content || "").replace(/\[([^\]]+)]/g, (_, chord) => "[" + transposeChord(chord, semitones) + "]");
+}
+
+// Song-view transpose buttons: drop transposeControlsHtml() into a page's song view, render the
+// key with songKeyHtml(), then call wireTransposeControls(root, song) once the view is in the
+// DOM. The shift lives in that closure, so re-rendering the view (e.g. moving to another song)
+// starts back at 0.
+function transposeControlsHtml() {
+  return `<div class="transpose row">
+    <span class="transpose-title">Transpose</span>
+    <button class="secondary" data-shift="-1" title="Down a half step">− ½</button>
+    <span class="transpose-amount">0</span>
+    <button class="secondary" data-shift="1" title="Up a half step">+ ½</button>
+    <button class="secondary transpose-reset" data-shift="0" style="display:none">Reset</button>
+  </div>`;
+}
+
+function songKeyHtml(songKey) {
+  return songKey ? `Key: <span class="song-key">${escapeHtml(songKey)}</span>` : "";
+}
+
+function wireTransposeControls(root, song) {
+  let semitones = 0;
+  root.querySelectorAll(".transpose button").forEach((btn) => {
+    btn.onclick = () => {
+      const shift = parseInt(btn.dataset.shift, 10);
+      semitones = shift === 0 ? 0 : semitones + shift;
+      root.querySelector(".lyrics").innerHTML = renderChordedLyrics(transposeContent(song.content, semitones));
+      const keyEl = root.querySelector(".song-key");
+      if (keyEl) keyEl.textContent = transposeChord(song.songKey, semitones);
+      root.querySelector(".transpose-amount").textContent = semitones > 0 ? "+" + semitones : String(semitones);
+      root.querySelector(".transpose-reset").style.display = semitones === 0 ? "none" : "";
+    };
+  });
+}
+
 // Song-view auto-scroll shared by shared.html and gig.html: touch the lyrics, wait 10s, then the
 // window scrolls ~12px/sec (same as the Android app's SongPerformanceView). Status text goes to
 // the page's #scrollStatus pill; each page wires its own pointerdown -> armAutoScroll().

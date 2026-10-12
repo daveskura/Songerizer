@@ -15,7 +15,7 @@ class SavedFrequencyRepository(private val localDatabase: LocalDatabase) {
     suspend fun getAll(): List<SavedFrequency> = withContext(Dispatchers.IO) {
         val results = mutableListOf<SavedFrequency>()
         localDatabase.database.rawQuery(
-            "SELECT id, frequency_hz, comment FROM saved_frequencies ORDER BY created_at DESC, id DESC",
+            "SELECT id, frequency_hz, comment FROM saved_frequencies ORDER BY frequency_hz ASC, id ASC",
             null
         ).use { cursor ->
             while (cursor.moveToNext()) {
