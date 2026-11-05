@@ -49,9 +49,15 @@ object AppSettings {
 
     val sharedSongAt: Long get() = prefs.getLong(KEY_SHARED_SONG_AT, 0L)
 
+    /** Whether touching a song's lyrics starts the auto-scroll countdown (SongPerformanceView). */
+    var autoScrollEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_SCROLL_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_SCROLL_ENABLED, value).apply()
+
     private const val KEY_DISPLAY_NAME = "display_name"
     private const val KEY_ANTHROPIC_KEY = "anthropic_api_key"
     private const val KEY_GEMINI_KEY = "gemini_api_key"
     private const val KEY_SHARED_SONG_ID = "shared_song_id"
     private const val KEY_SHARED_SONG_AT = "shared_song_at"
+    private const val KEY_AUTO_SCROLL_ENABLED = "auto_scroll_enabled"
 }

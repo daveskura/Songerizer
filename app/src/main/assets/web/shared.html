@@ -82,7 +82,7 @@ function loadAudio(song) {
 }
 
 // ---- Auto-scroll: armAutoScroll/stopAutoScroll live in app.js (shared with gig.html) ----
-// Any touch on the lyrics (including the start of a manual drag) restarts the 10s countdown.
+// Any touch on the lyrics (including the start of a manual drag) restarts the 20s countdown.
 document.addEventListener("pointerdown", (e) => {
   if (e.target.closest("#content .lyrics")) armAutoScroll();
 });

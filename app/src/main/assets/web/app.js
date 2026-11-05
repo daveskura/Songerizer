@@ -139,10 +139,10 @@ function wireTransposeControls(root, song) {
   });
 }
 
-// Song-view auto-scroll shared by shared.html and gig.html: touch the lyrics, wait 10s, then the
+// Song-view auto-scroll shared by shared.html and gig.html: touch the lyrics, wait 20s, then the
 // window scrolls ~12px/sec (same as the Android app's SongPerformanceView). Status text goes to
 // the page's #scrollStatus pill; each page wires its own pointerdown -> armAutoScroll().
-const AUTO_SCROLL_COUNTDOWN_SECONDS = 10;
+const AUTO_SCROLL_COUNTDOWN_SECONDS = 20;
 const AUTO_SCROLL_PX_PER_SEC = 12;
 const AUTO_SCROLL_TICK_MS = 50;
 let scrollTimer = null;

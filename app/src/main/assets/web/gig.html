@@ -332,7 +332,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "ArrowLeft") { e.preventDefault(); goTo(setIndex - 1); }
 });
 
-// Any touch on the lyrics (including the start of a manual drag) restarts the 10s countdown.
+// Any touch on the lyrics (including the start of a manual drag) restarts the 20s countdown.
 document.addEventListener("pointerdown", (e) => {
   if (mode === "song" && e.target.closest("#songView .lyrics")) armAutoScroll();
 });

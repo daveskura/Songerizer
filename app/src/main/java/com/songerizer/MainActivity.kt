@@ -4041,7 +4041,7 @@ private fun ChordLine(line: String) {
 
 private const val AUTO_SCROLL_DP_PER_SEC = 12f
 private const val AUTO_SCROLL_TICK_MS = 50L
-private const val AUTO_SCROLL_COUNTDOWN_SECONDS = 10
+private const val AUTO_SCROLL_COUNTDOWN_SECONDS = 20
 
 private enum class ScrollMode { IDLE, COUNTDOWN, SCROLLING }
 
@@ -4050,6 +4050,7 @@ private enum class ScrollMode { IDLE, COUNTDOWN, SCROLLING }
  * chord-annotated lyrics with touch-to-start auto-scroll. Shared by Songbook's SongDetailScreen
  * and The Gig so a song reads exactly the same in both.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SongPerformanceView(song: Song, modifier: Modifier = Modifier) {
     // Keyed on song.id so moving to another song (The Gig's Prev/Next) starts back at the top
@@ -4061,6 +4062,8 @@ private fun SongPerformanceView(song: Song, modifier: Modifier = Modifier) {
         // Incremented on every touch of the lyrics area; restarting the LaunchedEffect below
         // so any touch (tap or drag-to-reposition) restarts the countdown from scratch.
         var touchCount by remember { mutableStateOf(0) }
+        // Persisted on/off for touch-to-start auto-scroll; when off, touches never arm the countdown.
+        var autoScrollEnabled by remember { mutableStateOf(AppSettings.autoScrollEnabled) }
         // Half-step chord shift from the transpose buttons -- view-only, so it resets to 0 when
         // moving to another song and the stored content is never touched.
         var semitones by remember { mutableStateOf(0) }
@@ -4068,7 +4071,12 @@ private fun SongPerformanceView(song: Song, modifier: Modifier = Modifier) {
         val density = LocalDensity.current
 
         LaunchedEffect(touchCount) {
-            if (touchCount == 0) return@LaunchedEffect
+            // touchCount drops back to 0 when auto-scroll is switched off, cancelling any
+            // countdown/scroll in progress.
+            if (touchCount == 0) {
+                scrollMode = ScrollMode.IDLE
+                return@LaunchedEffect
+            }
 
             scrollMode = ScrollMode.COUNTDOWN
             for (secondsLeft in AUTO_SCROLL_COUNTDOWN_SECONDS downTo 1) {
@@ -4087,50 +4095,73 @@ private fun SongPerformanceView(song: Song, modifier: Modifier = Modifier) {
         }
 
         Column(modifier = modifier) {
-            Text(text = song.title, fontSize = 24.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 4.dp))
-            Text(
-                text = "${song.artist}  •  Key: ${transposeChord(song.songKey, semitones)}  •  Capo: ${song.capo}" +
-                    (song.tempoBpm?.let { "  •  Tempo: ${it.roundToInt()} BPM" } ?: ""),
-                fontSize = 16.sp,
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            // Title, song info, transpose buttons and the auto-scroll toggle share one wrapping line:
+            // a single row in landscape, wrapping only as far as needed on a narrow portrait screen.
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.padding(bottom = 4.dp)
             ) {
-                Text(text = "Transpose", fontSize = 14.sp, modifier = Modifier.padding(end = 8.dp))
-                OutlinedButton(onClick = { semitones-- }, contentPadding = PaddingValues(horizontal = 12.dp)) {
-                    Text("− ½")
-                }
                 Text(
-                    text = transposeLabel(semitones).ifEmpty { "0" },
-                    fontSize = 16.sp,
+                    text = song.title,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.width(40.dp)
+                    modifier = Modifier.align(Alignment.CenterVertically)
                 )
-                OutlinedButton(onClick = { semitones++ }, contentPadding = PaddingValues(horizontal = 12.dp)) {
-                    Text("+ ½")
+                Text(
+                    text = "${song.artist} • Key ${transposeChord(song.songKey, semitones)} • Capo ${song.capo}" +
+                        (song.tempoBpm?.let { " • ${it.roundToInt()} BPM" } ?: ""),
+                    fontSize = 16.sp,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                ) {
+                    OutlinedButton(
+                        onClick = { semitones-- },
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) { Text("− ½", fontSize = 14.sp) }
+                    Text(
+                        text = transposeLabel(semitones).ifEmpty { "0" },
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.width(32.dp)
+                    )
+                    OutlinedButton(
+                        onClick = { semitones++ },
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) { Text("+ ½", fontSize = 14.sp) }
+                    if (semitones != 0) {
+                        TextButton(
+                            onClick = { semitones = 0 },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) { Text("Reset", fontSize = 14.sp) }
+                    }
                 }
-                if (semitones != 0) {
-                    TextButton(onClick = { semitones = 0 }) { Text("Reset") }
-                }
-            }
-            when (scrollMode) {
-                ScrollMode.COUNTDOWN -> Text(
-                    text = "Auto-scroll starting in $countdownSeconds…",
-                    color = Color(0xFF64B5F6),
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(bottom = 4.dp)
+                // Toggle chip doubles as the countdown/scrolling status so it needs no line of its own.
+                FilterChip(
+                    selected = autoScrollEnabled,
+                    onClick = {
+                        autoScrollEnabled = !autoScrollEnabled
+                        AppSettings.autoScrollEnabled = autoScrollEnabled
+                        if (!autoScrollEnabled) touchCount = 0
+                    },
+                    label = {
+                        Text(
+                            text = when (scrollMode) {
+                                ScrollMode.COUNTDOWN -> "Auto-scroll in ${countdownSeconds}s"
+                                ScrollMode.SCROLLING -> "▶ Auto-scrolling"
+                                ScrollMode.IDLE -> "Auto-scroll"
+                            },
+                            fontSize = 14.sp
+                        )
+                    },
+                    modifier = Modifier.align(Alignment.CenterVertically)
                 )
-                ScrollMode.SCROLLING -> Text(
-                    text = "▶ Auto-scrolling",
-                    color = Color(0xFF64B5F6),
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
-                ScrollMode.IDLE -> {}
             }
 
             Column(
@@ -4144,7 +4175,7 @@ private fun SongPerformanceView(song: Song, modifier: Modifier = Modifier) {
                             // (including the start of a manual drag-to-reposition) without
                             // consuming it or interfering with the scrollable's own gesture handling.
                             awaitFirstDown(pass = PointerEventPass.Initial)
-                            touchCount++
+                            if (autoScrollEnabled) touchCount++
                         }
                     }
                     .padding(top = 4.dp)
