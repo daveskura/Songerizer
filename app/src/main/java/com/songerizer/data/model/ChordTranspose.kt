@@ -21,6 +21,9 @@ private val SHARP_NAMES = listOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#"
 private val FLAT_NAMES = listOf("C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B")
 private val NATURAL_PITCH = mapOf('C' to 0, 'D' to 2, 'E' to 4, 'F' to 5, 'G' to 7, 'A' to 9, 'B' to 11)
 
+/** True when [text] (ignoring surrounding whitespace) is a single chord such as "G", "F#m7" or "D/F#". */
+fun isChord(text: String): Boolean = CHORD_REGEX.matches(text.trim())
+
 /**
  * [chord] shifted by [semitones], or unchanged if it isn't a recognizable chord. Spelled with
  * flats when the original root was a flat (Bb -> B -> C...), otherwise sharps; a lowercase root

@@ -56,7 +56,7 @@ class SettingsRoutes(context: Context) {
     companion object {
         val ICON_KEYS = setOf(
             "songbook", "dylan", "kasem", "gig", "rockyokie", "recording-studio",
-            "playlists", "fhz", "about", "shared", "car-audio", "admin"
+            "playlists", "fhz", "about", "shared", "car-audio", "karaoke", "admin"
         )
     }
 }

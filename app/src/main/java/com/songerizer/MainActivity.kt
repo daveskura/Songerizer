@@ -37,6 +37,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -50,6 +51,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -139,6 +141,7 @@ import com.songerizer.data.local.renameSongFiles
 import com.songerizer.data.model.Playlist
 import com.songerizer.data.model.SavedFrequency
 import com.songerizer.data.model.Song
+import com.songerizer.data.model.isChord
 import com.songerizer.data.model.transposeChord
 import com.songerizer.data.model.transposeContent
 import com.songerizer.data.model.transposeLabel
@@ -218,6 +221,7 @@ private enum class MenuOption(
     KASEM("DJ Bees", R.drawable.menu_kasem, iconKey = "kasem"),
     CAR_AUDIO("Car Audio", R.drawable.menu_car_audio, iconKey = "car-audio"),
     GIG("The Gig", R.drawable.menu_gig, iconKey = "gig"),
+    KARAOKE("Karaoke", R.drawable.menu_karaoke, iconKey = "karaoke"),
     ROCKYOKIE("Search YouTube", R.drawable.menu_rockyokie, iconKey = "rockyokie"),
     RECORDING_STUDIO("Recording Studio", R.drawable.menu_recording_studio, iconKey = "recording-studio"),
     EINSTEIN("Playlist Maker", R.drawable.menu_einstein, iconKey = "playlists"),
@@ -297,6 +301,12 @@ fun SongerizerApp(
             playlistRepository = playlistRepository,
             einsteinRepository = einsteinRepository,
             miniLmEmbedder = miniLmEmbedder,
+            onBack = { currentScreen = null },
+            modifier = modifier
+        )
+        MenuOption.KARAOKE -> KaraokeScreen(
+            songRepository = songRepository,
+            playlistRepository = playlistRepository,
             onBack = { currentScreen = null },
             modifier = modifier
         )
@@ -1921,6 +1931,429 @@ private fun GigScreen(
                 }
             )
         )
+    }
+}
+
+/**
+ * Karaoke: The Gig's pick-a-playlist set list, but the phone plays each song's audio (same
+ * local-MP3-or-YouTube resolution as DJ Bees, including the Guitar Backing Tracks rule) and the
+ * screen shows only the words to sing (KaraokeLyricsView), scrolled in step with the track so the
+ * last line reaches the reading line as the song ends. Songs advance on their own; the set stops
+ * after the last one rather than wrapping around.
+ */
+@Composable
+private fun KaraokeScreen(
+    songRepository: SongRepository,
+    playlistRepository: PlaylistRepository,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    var isLoadingPlaylists by remember { mutableStateOf(true) }
+    // Needed to resolve dynamic playlists' membership (same as DJ Bees).
+    var allSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
+    // Off by default, like The Gig -- a set list's order is usually deliberate.
+    var shuffle by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    var setName by remember { mutableStateOf<String?>(null) }
+    var setList by remember { mutableStateOf<List<Song>>(emptyList()) }
+    // Songs that came in via the Guitar Backing Tracks playlist play their "_guitar" track.
+    var guitarTrackSongIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var setIndex by remember { mutableStateOf(0) }
+    var showSetList by remember { mutableStateOf(false) }
+
+    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    // True only once the current player has finished preparing -- guards pause/resume and the
+    // lyrics' position polling against a player that's still in prepareAsync().
+    var playerReady by remember { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var isLoadingTrack by remember { mutableStateOf(false) }
+    // Bumped to (re)load the current song, so restarting at an unchanged index still retriggers
+    // the playback effect below.
+    var playToken by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        val songs = songRepository.getAllSongs("title COLLATE NOCASE")
+        allSongs = songs
+        playlists = DynamicPlaylists.getAll(context, songs) + playlistRepository.getAllPlaylists()
+        isLoadingPlaylists = false
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { mediaPlayer?.release() }
+    }
+
+    fun releasePlayer() {
+        mediaPlayer?.release()
+        mediaPlayer = null
+        isPlaying = false
+        playerReady = false
+    }
+
+    // Loads and plays exactly setList[setIndex]. Like DJ Bees' effect, it never changes one of its
+    // own keys and then keeps going -- the only setIndex changes in here are immediately followed by
+    // a return (or happen later in a player callback), so a superseded run can't leak a player.
+    LaunchedEffect(setList, setIndex, playToken) {
+        if (setList.isEmpty()) return@LaunchedEffect
+        val song = setList[setIndex]
+        isLoadingTrack = true
+        var audioFile = if (song.id in guitarTrackSongIds) {
+            findGuitarAudioFile(context, song.title, song.artist) ?: findAudioFile(context, song.title, song.artist)
+        } else {
+            findAudioFile(context, song.title, song.artist)
+        }
+        if (audioFile == null) {
+            val destination = audioFileFor(context, song.title, song.artist)
+            if (destination != null) {
+                val query = listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" ")
+                val topResult = searchYouTube(query).getOrNull()?.firstOrNull()
+                if (topResult != null) {
+                    downloadYouTubeAudio(topResult.url, destination).onSuccess { audioFile = destination }
+                }
+            }
+        }
+        val resolved = audioFile
+        isLoadingTrack = false
+        if (resolved == null) {
+            if (setIndex < setList.size - 1) {
+                statusMessage = "Couldn't find audio for \"${song.title}\" — skipped it."
+                setIndex++
+            } else {
+                statusMessage = "Couldn't find audio for \"${song.title}\"."
+            }
+            return@LaunchedEffect
+        }
+        val player = MediaPlayer()
+        mediaPlayer = player
+        player.setOnPreparedListener {
+            // Guards against a stale callback from a player that's since been superseded.
+            if (mediaPlayer === player) {
+                player.start()
+                isPlaying = true
+                playerReady = true
+            }
+        }
+        player.setOnCompletionListener {
+            if (mediaPlayer !== player) return@setOnCompletionListener
+            if (setIndex < setList.size - 1) {
+                releasePlayer()
+                setIndex++
+            } else {
+                // Keep the finished player (and the lyrics parked at the end); ⏯ plays it again.
+                isPlaying = false
+                statusMessage = "That's the set — nice singing!"
+            }
+        }
+        try {
+            player.setDataSource(resolved.absolutePath)
+            player.prepareAsync()
+        } catch (e: Exception) {
+            releasePlayer()
+            statusMessage = "Couldn't play \"${song.title}\": ${e.message}"
+        }
+    }
+
+    fun togglePause() {
+        val player = mediaPlayer ?: return
+        if (!playerReady) return
+        if (player.isPlaying) {
+            player.pause()
+            isPlaying = false
+        } else {
+            player.start()
+            isPlaying = true
+        }
+    }
+
+    fun goTo(index: Int) {
+        showSetList = false
+        if (index !in setList.indices) return
+        releasePlayer()
+        statusMessage = null
+        setIndex = index
+        playToken++
+    }
+
+    fun startKaraoke(playlist: Playlist) {
+        scope.launch {
+            val songs = if (DynamicPlaylists.isDynamic(playlist.id)) {
+                DynamicPlaylists.songsFor(playlist.id, context, allSongs)
+            } else {
+                playlistRepository.getSongsForPlaylist(playlist.id)
+            }
+            if (songs.isEmpty()) {
+                statusMessage = "That playlist has no songs."
+                return@launch
+            }
+            releasePlayer()
+            statusMessage = null
+            showSetList = false
+            setIndex = 0
+            guitarTrackSongIds = if (playlist.id == DynamicPlaylists.GUITAR_BACKING_TRACKS_ID) {
+                songs.map { it.id }.toSet()
+            } else {
+                emptySet()
+            }
+            setName = playlist.name
+            setList = if (shuffle) songs.shuffled() else songs
+            playToken++
+        }
+    }
+
+    fun backToPlaylists() {
+        releasePlayer()
+        setList = emptyList()
+        setIndex = 0
+        showSetList = false
+        setName = null
+        statusMessage = null
+    }
+
+    if (setList.isEmpty()) {
+        Column(modifier = modifier.fillMaxHeight()) {
+            Text(
+                text = "Karaoke",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            Text("Pick a playlist to sing along to.", fontSize = 16.sp, modifier = Modifier.padding(bottom = 8.dp))
+
+            PlaylistPickerList(
+                playlists = playlists,
+                isLoading = isLoadingPlaylists,
+                onPick = { startKaraoke(it) },
+                modifier = Modifier.weight(1f)
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clickable { shuffle = !shuffle }
+                    .padding(bottom = 8.dp)
+            ) {
+                Checkbox(checked = shuffle, onCheckedChange = null)
+                Text("Shuffle", fontSize = 16.sp)
+            }
+
+            statusMessage?.let {
+                Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
+            }
+
+            BottomActionBar(onBack = onBack)
+        }
+        return
+    }
+
+    // Don't let the screen time out mid-song.
+    val view = LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+
+    val currentSong = setList[setIndex]
+    // Counts as viewing it, same as The Gig.
+    LaunchedEffect(currentSong.id) {
+        songRepository.updateLastViewed(currentSong.id)
+    }
+
+    Column(modifier = modifier.fillMaxHeight()) {
+        Text(
+            text = "${setName.orEmpty()}  •  ${setIndex + 1}/${setList.size}",
+            fontSize = 14.sp,
+            color = Color.Gray,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = currentSong.title + if (currentSong.artist.isNotBlank()) " — ${currentSong.artist}" else "",
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+
+        if (showSetList) {
+            LazyColumn(modifier = Modifier.weight(1f)) {
+                itemsIndexed(setList) { index, song ->
+                    Text(
+                        text = "${index + 1}. ${song.title}",
+                        fontSize = 18.sp,
+                        fontWeight = if (index == setIndex) FontWeight.Bold else FontWeight.Normal,
+                        color = if (index == setIndex) Color(0xFF64B5F6) else Color.Unspecified,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { goTo(index) }
+                            .padding(vertical = 8.dp, horizontal = 4.dp)
+                    )
+                    HorizontalDivider()
+                }
+            }
+        } else {
+            KaraokeLyricsView(
+                song = currentSong,
+                player = mediaPlayer,
+                playerReady = playerReady,
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            )
+            val upNext = setList.getOrNull(setIndex + 1)
+            Text(
+                text = when {
+                    isLoadingTrack -> "Finding the audio…"
+                    upNext != null -> "Next: ${upNext.title}"
+                    else -> "Last song of the set"
+                },
+                fontSize = 14.sp,
+                color = Color.Gray,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+
+        statusMessage?.let {
+            Text(text = it, color = Color(0xFF64B5F6), fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+        }
+
+        BottomActionBar(
+            onBack = { if (showSetList) showSetList = false else backToPlaylists() },
+            modifier = Modifier.padding(top = 8.dp),
+            singleLine = true,
+            actions = listOf(
+                IconAction("⏮", "Previous song", enabled = setIndex > 0) { goTo(setIndex - 1) },
+                IconAction(
+                    glyph = if (isPlaying) "⏸" else "▶",
+                    description = if (isPlaying) "Pause" else "Play",
+                    enabled = playerReady,
+                    isLoading = isLoadingTrack
+                ) { togglePause() },
+                IconAction(
+                    glyph = "☰",
+                    description = "Set list",
+                    containerColor = if (showSetList) Color(0xFF1E88E5) else null
+                ) { showSetList = !showSetList },
+                IconAction("⏭", "Next song", enabled = setIndex < setList.size - 1) { goTo(setIndex + 1) }
+            )
+        )
+    }
+}
+
+/** How far down the lyrics viewport the line being sung sits. */
+private const val KARAOKE_READING_LINE_FRACTION = 0.35f
+private const val KARAOKE_TICK_MS = 40L
+
+/**
+ * Song content reduced to just the words to sing: bracketed chords and section labels ("[G]",
+ * "[Chorus]") are removed, lines that were nothing but chords are dropped, and runs of blank lines
+ * collapse to a single verse break.
+ */
+private fun karaokeLyrics(content: String): List<String> {
+    val lines = mutableListOf<String>()
+    content.lines().forEach { raw ->
+        val line = normalizeWhitespace(raw.replace(Regex("""\[[^\]]*]"""), "")).trim()
+        val tokens = line.split(' ').filter { it.isNotEmpty() }
+        val chordsOnly = tokens.isNotEmpty() && tokens.all { isChord(it) || it == "|" || it == "-" || it == "/" }
+        when {
+            // Only a genuinely blank line marks a verse break; a stripped chord/label line just vanishes.
+            raw.isBlank() -> if (lines.isNotEmpty() && lines.last().isNotEmpty()) lines.add("")
+            line.isEmpty() || chordsOnly -> Unit
+            else -> lines.add(line)
+        }
+    }
+    while (lines.lastOrNull()?.isEmpty() == true) lines.removeAt(lines.lastIndex)
+    return lines
+}
+
+/**
+ * The lyrics, big and centered, with their scroll position driven by [player]'s playback position:
+ * the lyrics are padded so that a fraction f of the way through the track puts the point f of the
+ * way through the words on the reading line (KARAOKE_READING_LINE_FRACTION down the view) -- so the
+ * first line starts there and the last line arrives there as the song ends. Pausing stops the
+ * scroll. Dragging the lyrics nudges them ahead of / behind the track, and that offset sticks for
+ * the rest of the song.
+ */
+@Composable
+private fun KaraokeLyricsView(
+    song: Song,
+    player: MediaPlayer?,
+    playerReady: Boolean,
+    modifier: Modifier = Modifier
+) {
+    key(song.id) {
+        val lines = remember(song.content) { karaokeLyrics(song.content) }
+        val scrollState = rememberScrollState()
+        var nudgePx by remember { mutableStateOf(0) }
+
+        LaunchedEffect(player, playerReady) {
+            if (player == null || !playerReady) return@LaunchedEffect
+            while (true) {
+                // runCatching: the player can be released between ticks (skip/back) before this
+                // effect is cancelled, and a released MediaPlayer throws on every call.
+                val (positionMs, playerDurationMs) = runCatching { player.currentPosition to player.duration }
+                    .getOrNull() ?: break
+                val durationMs = if (playerDurationMs > 0) playerDurationMs.toLong() else (song.durationMs ?: 0L)
+                if (durationMs > 0) {
+                    val progress = (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+                    val expected = (scrollState.maxValue * progress).roundToInt()
+                    if (scrollState.isScrollInProgress) {
+                        // The singer is dragging (or flinging) -- remember where they put it.
+                        nudgePx = scrollState.value - expected
+                    } else {
+                        val target = (expected + nudgePx).coerceIn(0, scrollState.maxValue)
+                        if (target != scrollState.value) scrollState.scrollTo(target)
+                    }
+                }
+                delay(KARAOKE_TICK_MS)
+            }
+        }
+
+        BoxWithConstraints(modifier = modifier) {
+            val viewportHeight = maxHeight
+            val readingLine = viewportHeight * KARAOKE_READING_LINE_FRACTION
+            // Faint band marking the reading line, behind the words.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset(y = readingLine - 6.dp)
+                    .height(48.dp)
+                    .background(Color(0xFF64B5F6).copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 8.dp)
+            ) {
+                // Top + bottom padding add up to exactly one viewport, so the scroll range equals
+                // the lyrics' own height and progress maps straight onto it.
+                Spacer(modifier = Modifier.height(readingLine))
+                if (lines.isEmpty()) {
+                    Text(
+                        "No lyrics for this song — just enjoy it.",
+                        fontSize = 20.sp,
+                        color = Color.Gray,
+                        textAlign = TextAlign.Center
+                    )
+                }
+                lines.forEach { line ->
+                    Text(
+                        text = line.ifEmpty { " " },
+                        fontSize = 26.sp,
+                        lineHeight = 36.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(modifier = Modifier.height(viewportHeight - readingLine))
+            }
+        }
     }
 }
 
