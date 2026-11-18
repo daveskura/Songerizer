@@ -89,6 +89,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -97,6 +98,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
@@ -165,6 +168,8 @@ import com.songerizer.server.AppServerState
 import com.songerizer.ui.theme.SongerizerTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -1973,6 +1978,8 @@ private fun KaraokeScreen(
     // Bumped to (re)load the current song, so restarting at an unchanged index still retriggers
     // the playback effect below.
     var playToken by remember { mutableStateOf(0) }
+    // Chord written at the reading line, reported by KaraokeLyricsView for the bottom bar's box.
+    var currentChord by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
@@ -2199,6 +2206,7 @@ private fun KaraokeScreen(
                 song = currentSong,
                 player = mediaPlayer,
                 playerReady = playerReady,
+                onChordChange = { currentChord = it },
                 modifier = Modifier.weight(1f).fillMaxWidth()
             )
             val upNext = setList.getOrNull(setIndex + 1)
@@ -2238,8 +2246,42 @@ private fun KaraokeScreen(
                     containerColor = if (showSetList) Color(0xFF1E88E5) else null
                 ) { showSetList = !showSetList },
                 IconAction("⏭", "Next song", enabled = setIndex < setList.size - 1) { goTo(setIndex + 1) }
-            )
+            ),
+            trailing = { KaraokeChordBox(currentChord) }
         )
+    }
+}
+
+/**
+ * Button-sized square in the bottom bar showing the chord written at the reading line. It's read
+ * from the song content, not heard in the audio, so it's exactly as in step as the lyrics are.
+ */
+@Composable
+private fun KaraokeChordBox(chord: String?) {
+    val text = chord ?: "–"
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        tonalElevation = 2.dp,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier
+            .size(width = 52.dp, height = 44.dp)
+            .semantics { contentDescription = "Current chord: $text" }
+    ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                text = text,
+                color = Color(0xFF64B5F6),
+                fontWeight = FontWeight.Bold,
+                fontSize = when {
+                    text.length <= 2 -> 22.sp
+                    text.length <= 4 -> 16.sp
+                    else -> 12.sp
+                },
+                maxLines = 1,
+                softWrap = false,
+                textAlign = TextAlign.Center
+            )
+        }
     }
 }
 
@@ -2247,26 +2289,85 @@ private fun KaraokeScreen(
 private const val KARAOKE_READING_LINE_FRACTION = 0.35f
 private const val KARAOKE_TICK_MS = 40L
 
+/** A chord to show in Karaoke's chord box from [frac] (0..1) of the way through lyric [line]. */
+private data class KaraokeChord(val line: Int, val frac: Float, val name: String)
+
+private class KaraokeLyrics(val lines: List<String>, val chords: List<KaraokeChord>)
+
+private val KARAOKE_BRACKET_REGEX = Regex("""\[([^\]]*)]""")
+private val KARAOKE_TOKEN_REGEX = Regex("""\S+""")
+
 /**
  * Song content reduced to just the words to sing: bracketed chords and section labels ("[G]",
  * "[Chorus]") are removed, lines that were nothing but chords are dropped, and runs of blank lines
  * collapse to a single verse break.
+ *
+ * Alongside, it keeps where each chord sat so the chord box can show the one at the reading line:
+ * an inline "[G]" lands at its spot in its own line; a plain chord line ("G    D    Em") lands on
+ * the lyric line below it at matching columns; a bracket-only line ("[G] [D]", an intro) is spread
+ * over the start of the next lyric line, before that line's own first chord. Mirrored in
+ * web/karaoke.html.
  */
-private fun karaokeLyrics(content: String): List<String> {
+private fun karaokeLyrics(content: String): KaraokeLyrics {
     val lines = mutableListOf<String>()
+    val chords = mutableListOf<KaraokeChord>()
+    // Chords from chord-only lines waiting for the lyric line they're played over; the Int is the
+    // column for plain chord lines, null for bracket-only ones.
+    val pending = mutableListOf<Pair<String, Int?>>()
     content.lines().forEach { raw ->
-        val line = normalizeWhitespace(raw.replace(Regex("""\[[^\]]*]"""), "")).trim()
+        // Strip the brackets, noting where each real chord sat in the stripped text.
+        val own = mutableListOf<Pair<String, Int>>()
+        val stripped = StringBuilder()
+        var last = 0
+        KARAOKE_BRACKET_REGEX.findAll(raw).forEach { m ->
+            stripped.append(raw, last, m.range.first)
+            if (isChord(m.groupValues[1])) own.add(m.groupValues[1].trim() to stripped.length)
+            last = m.range.last + 1
+        }
+        stripped.append(raw, last, raw.length)
+        val line = normalizeWhitespace(stripped.toString()).trim()
         val tokens = line.split(' ').filter { it.isNotEmpty() }
         val chordsOnly = tokens.isNotEmpty() && tokens.all { isChord(it) || it == "|" || it == "-" || it == "/" }
         when {
             // Only a genuinely blank line marks a verse break; a stripped chord/label line just vanishes.
             raw.isBlank() -> if (lines.isNotEmpty() && lines.last().isNotEmpty()) lines.add("")
-            line.isEmpty() || chordsOnly -> Unit
-            else -> lines.add(line)
+            line.isEmpty() -> own.forEach { pending.add(it.first to null) }
+            chordsOnly -> {
+                own.forEach { pending.add(it.first to null) }
+                KARAOKE_TOKEN_REGEX.findAll(stripped).forEach { t ->
+                    if (isChord(t.value)) pending.add(t.value to t.range.first)
+                }
+            }
+            else -> {
+                val index = lines.size
+                lines.add(line)
+                val length = stripped.length.coerceAtLeast(1).toFloat()
+                val ownEvents = own.map { (name, pos) -> KaraokeChord(index, (pos / length).coerceIn(0f, 0.99f), name) }
+                val spreadCount = pending.count { it.second == null }
+                val spreadSpan = ownEvents.minOfOrNull { it.frac } ?: 1f
+                var k = 0
+                val pendingEvents = pending.map { (name, column) ->
+                    val frac = if (column != null) column / length else (k++).toFloat() / spreadCount * spreadSpan
+                    KaraokeChord(index, frac.coerceIn(0f, 0.99f), name)
+                }
+                pending.clear()
+                // Stable sort: at an equal spot the line's own chord comes last, so it wins.
+                chords += (pendingEvents + ownEvents).sortedBy { it.frac }
+            }
         }
     }
     while (lines.lastOrNull()?.isEmpty() == true) lines.removeAt(lines.lastIndex)
-    return lines
+    return KaraokeLyrics(lines, chords)
+}
+
+/** The chord in effect at [frac] of the way through lyric [line]; before line 0, the song's first chord. */
+private fun karaokeChordAt(chords: List<KaraokeChord>, line: Int, frac: Float): String? {
+    if (line < 0) return chords.firstOrNull()?.name
+    var current: String? = null
+    for (c in chords) {
+        if (c.line < line || (c.line == line && c.frac <= frac)) current = c.name else break
+    }
+    return current
 }
 
 /**
@@ -2275,19 +2376,27 @@ private fun karaokeLyrics(content: String): List<String> {
  * way through the words on the reading line (KARAOKE_READING_LINE_FRACTION down the view) -- so the
  * first line starts there and the last line arrives there as the song ends. Pausing stops the
  * scroll. Dragging the lyrics nudges them ahead of / behind the track, and that offset sticks for
- * the rest of the song.
+ * the rest of the song. [onChordChange] gets the chord written at the reading line as it changes.
  */
 @Composable
 private fun KaraokeLyricsView(
     song: Song,
     player: MediaPlayer?,
     playerReady: Boolean,
+    onChordChange: (String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     key(song.id) {
-        val lines = remember(song.content) { karaokeLyrics(song.content) }
+        val lyrics = remember(song.content) { karaokeLyrics(song.content) }
+        val lines = lyrics.lines
         val scrollState = rememberScrollState()
         var nudgePx by remember { mutableStateOf(0) }
+        // Each lyric line's top and height within the scrolling column, filled in at layout.
+        val lineTops = remember(lines) { FloatArray(lines.size) }
+        val lineHeights = remember(lines) { IntArray(lines.size) }
+        // Bumped when a line's measured position changes, so the chord is recomputed after layout
+        // and not just on scroll.
+        var layoutVersion by remember { mutableStateOf(0) }
 
         LaunchedEffect(player, playerReady) {
             if (player == null || !playerReady) return@LaunchedEffect
@@ -2315,6 +2424,24 @@ private fun KaraokeLyricsView(
         BoxWithConstraints(modifier = modifier) {
             val viewportHeight = maxHeight
             val readingLine = viewportHeight * KARAOKE_READING_LINE_FRACTION
+            val readingLinePx = with(LocalDensity.current) { readingLine.toPx() }
+
+            // Whatever sits on the reading line decides the chord -- so it follows a nudge too.
+            LaunchedEffect(lyrics, readingLinePx) {
+                snapshotFlow { scrollState.value to layoutVersion }
+                    .map { (scroll, _) ->
+                        val y = scroll + readingLinePx + 1f
+                        var line = -1
+                        for (i in lines.indices) if (lineTops[i] <= y) line = i else break
+                        val frac = if (line >= 0 && lineHeights[line] > 0) {
+                            ((y - lineTops[line]) / lineHeights[line]).coerceIn(0f, 1f)
+                        } else 0f
+                        karaokeChordAt(lyrics.chords, line, frac)
+                    }
+                    .distinctUntilChanged()
+                    .collect { onChordChange(it) }
+            }
+
             // Faint band marking the reading line, behind the words.
             Box(
                 modifier = Modifier
@@ -2341,14 +2468,24 @@ private fun KaraokeLyricsView(
                         textAlign = TextAlign.Center
                     )
                 }
-                lines.forEach { line ->
+                lines.forEachIndexed { index, line ->
                     Text(
                         text = line.ifEmpty { " " },
                         fontSize = 26.sp,
                         lineHeight = 36.sp,
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned { coords ->
+                                val top = coords.positionInParent().y
+                                val height = coords.size.height
+                                if (lineTops[index] != top || lineHeights[index] != height) {
+                                    lineTops[index] = top
+                                    lineHeights[index] = height
+                                    layoutVersion++
+                                }
+                            }
                     )
                 }
                 Spacer(modifier = Modifier.height(viewportHeight - readingLine))
@@ -4212,7 +4349,9 @@ private fun BottomActionBar(
     modifier: Modifier = Modifier,
     backLabel: String = "Back",
     actions: List<IconAction> = emptyList(),
-    singleLine: Boolean = false
+    singleLine: Boolean = false,
+    // Optional non-button item after the actions (e.g. Karaoke's current-chord box).
+    trailing: (@Composable () -> Unit)? = null
 ) {
     if (singleLine) {
         Row(
@@ -4224,6 +4363,7 @@ private fun BottomActionBar(
             actions.forEach { action ->
                 IconActionButton(action, sizeModifier = Modifier.weight(1f, fill = false).widthIn(max = 52.dp).fillMaxWidth().height(44.dp))
             }
+            trailing?.invoke()
         }
         return
     }
@@ -4234,6 +4374,7 @@ private fun BottomActionBar(
     ) {
         Button(onClick = onBack) { Text(backLabel) }
         actions.forEach { action -> IconActionButton(action) }
+        trailing?.invoke()
     }
 }
 
