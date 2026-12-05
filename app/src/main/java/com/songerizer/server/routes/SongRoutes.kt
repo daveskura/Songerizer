@@ -122,6 +122,11 @@ class SongRoutes(
         JSONObject().put("ok", true)
     }
 
+    /** The song's lyric word timings from align_lyrics.py, or {} if it has none (or they're stale). */
+    fun wordTimings(id: Int): JSONObject = runBlocking {
+        songRepository.getWordTimings(id)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
+    }
+
     fun markLastViewed(id: Int): JSONObject = runBlocking {
         songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
         songRepository.updateLastViewed(id)

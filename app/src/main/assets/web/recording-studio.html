@@ -142,6 +142,12 @@ async function openSong(id) {
   $("sessionArtist").textContent = currentSong.artist || "";
   $("lyricsBox").innerHTML = renderChordedLyrics(currentSong.content);
   resetSessionState();
+  lineSpans = null;
+  followNudge = 0;
+  const songId = currentSong.id;
+  fetchJson("/api/songs/" + songId + "/word-timings").then((json) => {
+    if (currentSong && currentSong.id === songId) lineSpans = contentLineSpans(json);
+  }).catch(() => {});
   await refreshSlots();
   $("pickerSection").style.display = "none";
   $("sessionSection").style.display = "block";
@@ -363,6 +369,7 @@ let scrollMode = "idle";
 let scrollTimer = null;
 
 $("lyricsBox").addEventListener("click", () => {
+  if (following) return; // while following the song, a drag is a nudge, not a countdown
   clearInterval(scrollTimer);
   scrollMode = "countdown";
   let secondsLeft = AUTO_SCROLL_COUNTDOWN_SECONDS;
@@ -389,6 +396,55 @@ $("lyricsBox").addEventListener("click", () => {
     }
   }, 1000);
 });
+
+// ---- Following the song: with word timings, while the song audio (not the guitar track, which is
+// timed differently) plays, the line being sung sits FOLLOW_READING_FRACTION down the lyrics box,
+// gliding to each next line as it starts -- same motion as Karaoke. Dragging nudges it ahead of /
+// behind the track and that offset sticks for the song.
+const FOLLOW_READING_FRACTION = 0.3;
+let lineSpans = null;        // contentLineSpans() for the open song, or null
+let following = false;
+let followNudge = 0;
+let followLastTop = null;    // scrollTop we last set, to tell our scrolling from the singer's
+let followPointerDown = false;
+
+function lyricLineTop(index) {
+  const box = $("lyricsBox");
+  const el = box.children[index];
+  if (!el) return 0;
+  return el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+}
+
+function followTick() {
+  requestAnimationFrame(followTick);
+  const box = $("lyricsBox");
+  const nowFollowing = !!(lineSpans && currentSong && !songAudio.paused);
+  if (nowFollowing !== following) {
+    following = nowFollowing;
+    followLastTop = null;
+    if (following) {
+      clearInterval(scrollTimer); // the song's timing replaces the tap-to-start scroll
+      scrollMode = "idle";
+    }
+    $("scrollStatus").textContent = following ? "♪ Following song" : "";
+  }
+  if (!following) return;
+  const maxTop = box.scrollHeight - box.clientHeight;
+  if (maxTop <= 0) return;
+  const expected = timedY(lineSpans, songAudio.currentTime, lyricLineTop) - box.clientHeight * FOLLOW_READING_FRACTION;
+  if (followPointerDown || (followLastTop !== null && Math.abs(box.scrollTop - followLastTop) > 2)) {
+    followNudge = box.scrollTop - expected;
+    followLastTop = box.scrollTop;
+    return;
+  }
+  const target = Math.min(maxTop, Math.max(0, expected + followNudge));
+  if (Math.abs(target - box.scrollTop) >= 0.5) box.scrollTop = target;
+  followLastTop = box.scrollTop;
+}
+$("lyricsBox").addEventListener("pointerdown", () => { followPointerDown = true; });
+window.addEventListener("pointerup", () => { followPointerDown = false; });
+window.addEventListener("pointercancel", () => { followPointerDown = false; });
+requestAnimationFrame(followTick);
 
 loadPicker().catch((e) => { $("pickerList").innerHTML = "Error: " + e.message; });
 </script>

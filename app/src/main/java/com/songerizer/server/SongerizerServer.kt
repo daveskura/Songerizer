@@ -229,6 +229,9 @@ class SongerizerServer(
         SONG_FETCH_AUDIO_REGEX.matchEntire(path)?.let { m ->
             if (method == "POST") return writeJson(output, 200, youTubeRoutes.fetchAudioForSong(m.groupValues[1].toInt()))
         }
+        SONG_WORD_TIMINGS_REGEX.matchEntire(path)?.let { m ->
+            if (method == "GET") return writeJson(output, 200, songRoutes.wordTimings(m.groupValues[1].toInt()))
+        }
 
         // Recording Studio: take slots + guitar backing track
         RECORDING_SLOT_REGEX.matchEntire(path)?.let { m ->
@@ -735,6 +738,7 @@ class SongerizerServer(
         private val ENRICH_ROUTE_REGEX = Regex("^/api/admin/enrich/([a-z-]+)/(start|status|cancel)$")
         private val REEMBED_ROUTE_REGEX = Regex("^/api/songs/reembed/(start|status|cancel)$")
         private val SONG_FETCH_AUDIO_REGEX = Regex("^/api/songs/(\\d+)/fetch-audio$")
+        private val SONG_WORD_TIMINGS_REGEX = Regex("^/api/songs/(\\d+)/word-timings$")
         private val RECORDINGS_REGEX = Regex("^/api/songs/(\\d+)/recordings$")
         private val RECORDING_SLOT_REGEX = Regex("^/api/songs/(\\d+)/recordings/(\\d+)$")
         private val GUITAR_TRACK_UPLOAD_REGEX = Regex("^/api/songs/(\\d+)/guitar-track$")

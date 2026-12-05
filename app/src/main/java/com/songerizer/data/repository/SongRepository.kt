@@ -203,6 +203,25 @@ class SongRepository(private val localDatabase: LocalDatabase) {
         )
     }
 
+    /**
+     * align_lyrics.py's per-word timing JSON for [songId] (see that script for the format), or null
+     * when the song hasn't been aligned -- or its lyrics were edited since, which the JSON's
+     * lyrics_sha (first 12 hex chars of SHA-1 of the content it was made from) detects.
+     */
+    suspend fun getWordTimings(songId: Int): String? = withContext(Dispatchers.IO) {
+        val (content, timings) = localDatabase.database.rawQuery(
+            "SELECT content, word_timings FROM songs WHERE id = ?",
+            arrayOf(songId.toString())
+        ).use { c ->
+            if (!c.moveToFirst() || c.isNull(1)) return@withContext null
+            (c.getString(0) ?: "") to c.getString(1)
+        }
+        val storedSha = runCatching { org.json.JSONObject(timings).optString("lyrics_sha") }.getOrNull()
+        val digest = java.security.MessageDigest.getInstance("SHA-1").digest(content.toByteArray(Charsets.UTF_8))
+        val currentSha = digest.joinToString("") { "%02x".format(it) }.take(12)
+        if (storedSha == currentSha) timings else null
+    }
+
     suspend fun updateLastViewed(songId: Int) = withContext(Dispatchers.IO) {
         localDatabase.database.execSQL(
             "UPDATE songs SET last_viewed=CURRENT_TIMESTAMP WHERE id = ?",

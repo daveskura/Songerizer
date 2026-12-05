@@ -20,3 +20,7 @@ batch_processing/__pycache__
 # not the repo-root songs.db, and shouldn't be committed.
 /songs_device*.db
 /word_density_batch.log
+
+# align_lyrics.py per-song JSON copies (the real copy lives in songs.word_timings)
+/alignments/
+__pycache__/

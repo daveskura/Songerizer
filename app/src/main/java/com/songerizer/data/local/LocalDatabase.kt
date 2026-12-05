@@ -107,7 +107,9 @@ class LocalDatabase(context: Context) {
         "metadata_fetched_at" to "TIMESTAMP",
         "tempo_bpm" to "REAL",
         "word_count" to "INTEGER",
-        "word_density_wpm" to "REAL"
+        "word_density_wpm" to "REAL",
+        // Per-word lyric timings (JSON) written by align_lyrics.py on the PC; see that script.
+        "word_timings" to "TEXT"
     )
 
     // songs.db is a pre-built asset with no version-based migration system, and SQLite has no

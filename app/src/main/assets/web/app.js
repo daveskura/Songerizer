@@ -72,6 +72,48 @@ function renderChordLine(line) {
   `).join("")}</span>`;
 }
 
+// ---- Word timings from align_lyrics.py (GET /api/songs/{id}/word-timings) ----
+// Shared by karaoke.html and recording-studio.html; mirrors MainActivity.kt's contentLineSpans /
+// karaokeTimedY.
+const MIN_COVERAGE = 0.4; // below this share of words heard in the audio, timings are too guessy
+const GLIDE_S = 0.5;      // how long the lyrics take to glide from one sung line to the next
+
+// When each content line (index = line of song.content, one element per line in
+// renderChordedLyrics) is sung: [{line, start, end}] in lyric order, or null if unusable.
+function contentLineSpans(json) {
+  if (!json || !Array.isArray(json.words) || !(json.coverage >= MIN_COVERAGE)) return null;
+  const spans = [];
+  let lastStart = 0;
+  for (const w of json.words) {
+    if (w.t == null || !(w.line >= 0)) continue;
+    const te = Math.max(w.t, w.te ?? w.t);
+    const span = spans.find((s) => s.line === w.line);
+    if (span) { span.end = Math.max(span.end, te); continue; }
+    // Line starts never go backwards, so gliding between lines always moves forward in time.
+    const start = Math.max(w.t, lastStart);
+    spans.push({ line: w.line, start, end: Math.max(te, start) });
+    lastStart = start;
+  }
+  return spans.length ? spans : null;
+}
+
+// Where (y, from lineTop) the reading line should be at time, given [{line, start, end}] spans:
+// on the line being sung, holding there while it's sung, then gliding to the next line over the
+// last GLIDE_S before it starts. Before the first sung line it waits on that line; after the
+// last, it stays put.
+function timedY(spans, time, lineTop) {
+  let i = -1;
+  spans.forEach((s, k) => { if (s.start <= time) i = k; });
+  if (i < 0) return lineTop(spans[0].line);
+  const cur = spans[i], next = spans[i + 1];
+  if (!next) return lineTop(cur.line);
+  const glideStart = Math.max(next.start - GLIDE_S, cur.start);
+  if (time <= glideStart || next.start <= glideStart) return lineTop(cur.line);
+  const f = Math.min(1, Math.max(0, (time - glideStart) / (next.start - glideStart)));
+  const eased = f * f * (3 - 2 * f);
+  return lineTop(cur.line) + (lineTop(next.line) - lineTop(cur.line)) * eased;
+}
+
 function renderChordedLyrics(content) {
   return (content || "").split("\n").map((rawLine) => {
     if (/\[[^\]]+]/.test(rawLine)) return renderChordLine(rawLine);

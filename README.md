@@ -90,3 +90,56 @@ From the Admin screen, with the server running:
 
 Either way, `songs.db` (and `audio/` / `recordings/` if the backup has them) are
 swapped in and the app exits. Reopen it, tap Start server, reload the page.
+
+Backups and restores carry everything in `songs.db`, including the lyric word
+timings below (they live in its `songs.word_timings` column).
+
+## Lyric timing (`align_lyrics.py`)
+
+Karaoke, the Songbook song view and the Recording Studio can follow the singing
+while a song's mp3 plays: the line being sung stays on screen, and in Karaoke
+the current word is highlighted and the chord box changes as each chord comes
+up. That needs per-word timings for each song, which `align_lyrics.py` makes on
+the PC with faster-whisper: it transcribes the mp3 with word timestamps, lines
+those up with the written lyrics in `songs.content`, and stores the result as
+JSON in `songs.word_timings`.
+
+One-time setup: `pip install faster-whisper`.
+
+With the tablet plugged in over USB and the app open on Admin with **Start
+server** tapped:
+
+```powershell
+python align_lyrics.py                # every song that's new or has edited lyrics
+python align_lyrics.py --limit 5      # just the next 5
+python align_lyrics.py --titles "Angie" --report --dry-run   # check one by ear, save nothing
+python align_lyrics.py --titles "Angie" --force --model medium   # redo one, more accurate
+```
+
+- It talks to the app's server, so it reads songs and mp3s straight off the
+  tablet and writes back **only** `word_timings` — safe to keep using the app
+  while it runs. Ctrl+C any time; rerunning carries on where it stopped.
+- **New songs:** just rerun it. Each result records a fingerprint of the lyrics
+  it was made from, so a run only picks up songs with no timings or with lyrics
+  edited since. The app checks the same fingerprint and ignores stale timings.
+- Roughly 1–3 min per song on a CPU with the default `small` model; the whole
+  library is an overnight job.
+- `--local --db <songs.db> --audio-dir <folder>` runs against files on the PC
+  instead (e.g. a `backups\songerizer-*` folder).
+- Copies of each result also go to `alignments\` (gitignored).
+
+Checking results — in the Admin SQL console:
+
+```sql
+SELECT title, json_extract(word_timings, '$.coverage') AS coverage
+FROM songs WHERE word_timings IS NOT NULL ORDER BY coverage;
+```
+
+`coverage` is the share of lyric words actually heard in the audio. Below 0.4
+the app ignores the timings and falls back to its old fixed-pace scrolling;
+around 0.4–0.5 is worth a listen, or a rerun with `--force --model medium`.
+
+Limits: alignment is in lyric order, so a chorus written once but sung three
+times only times one of them; "la la la" passages and dense mixes match poorly.
+Following only applies to a song's own mp3 — the `_guitar` backing tracks are
+different recordings, timed differently.

@@ -174,6 +174,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteOrder
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.foundation.ScrollState
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.unit.TextUnit
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -2167,6 +2175,12 @@ private fun KaraokeScreen(
     LaunchedEffect(currentSong.id) {
         songRepository.updateLastViewed(currentSong.id)
     }
+    // align_lyrics.py's word timings for the current song, tagged with its id so a previous song's
+    // timings are never applied to the next one while these load.
+    var wordTimings by remember { mutableStateOf<Pair<Int, String?>?>(null) }
+    LaunchedEffect(currentSong.id) {
+        wordTimings = currentSong.id to songRepository.getWordTimings(currentSong.id)
+    }
 
     Column(modifier = modifier.fillMaxHeight()) {
         Text(
@@ -2204,6 +2218,7 @@ private fun KaraokeScreen(
         } else {
             KaraokeLyricsView(
                 song = currentSong,
+                wordTimingsJson = wordTimings?.takeIf { it.first == currentSong.id }?.second,
                 player = mediaPlayer,
                 playerReady = playerReady,
                 onChordChange = { currentChord = it },
@@ -2289,10 +2304,22 @@ private fun KaraokeChordBox(chord: String?) {
 private const val KARAOKE_READING_LINE_FRACTION = 0.35f
 private const val KARAOKE_TICK_MS = 40L
 
-/** A chord to show in Karaoke's chord box from [frac] (0..1) of the way through lyric [line]. */
-private data class KaraokeChord(val line: Int, val frac: Float, val name: String)
+/**
+ * A chord to show in Karaoke's chord box from [frac] (0..1) of the way through lyric [line]. [col]
+ * is the character of the display line it sits on (for timing it to the word there), or null for
+ * an intro chord from a bracket-only line, which has no spot of its own.
+ */
+private data class KaraokeChord(val line: Int, val frac: Float, val name: String, val col: Int? = null)
 
-private class KaraokeLyrics(val lines: List<String>, val chords: List<KaraokeChord>)
+/** Where stripped-line position [pos] lands once the line is whitespace-collapsed and trimmed for display. */
+private fun karaokeDisplayIndex(stripped: CharSequence, pos: Int): Int =
+    normalizeWhitespace(stripped.substring(0, pos.coerceIn(0, stripped.length))).trimStart().length
+
+/**
+ * [sourceLines] gives, for each display line, the 0-based line of the song content it came from
+ * (-1 for a verse-break blank) -- how align_lyrics.py's word timings find their display line.
+ */
+private class KaraokeLyrics(val lines: List<String>, val chords: List<KaraokeChord>, val sourceLines: List<Int>)
 
 private val KARAOKE_BRACKET_REGEX = Regex("""\[([^\]]*)]""")
 private val KARAOKE_TOKEN_REGEX = Regex("""\S+""")
@@ -2310,11 +2337,12 @@ private val KARAOKE_TOKEN_REGEX = Regex("""\S+""")
  */
 private fun karaokeLyrics(content: String): KaraokeLyrics {
     val lines = mutableListOf<String>()
+    val sourceLines = mutableListOf<Int>()
     val chords = mutableListOf<KaraokeChord>()
     // Chords from chord-only lines waiting for the lyric line they're played over; the Int is the
     // column for plain chord lines, null for bracket-only ones.
     val pending = mutableListOf<Pair<String, Int?>>()
-    content.lines().forEach { raw ->
+    content.lines().forEachIndexed { rawIndex, raw ->
         // Strip the brackets, noting where each real chord sat in the stripped text.
         val own = mutableListOf<Pair<String, Int>>()
         val stripped = StringBuilder()
@@ -2330,7 +2358,10 @@ private fun karaokeLyrics(content: String): KaraokeLyrics {
         val chordsOnly = tokens.isNotEmpty() && tokens.all { isChord(it) || it == "|" || it == "-" || it == "/" }
         when {
             // Only a genuinely blank line marks a verse break; a stripped chord/label line just vanishes.
-            raw.isBlank() -> if (lines.isNotEmpty() && lines.last().isNotEmpty()) lines.add("")
+            raw.isBlank() -> if (lines.isNotEmpty() && lines.last().isNotEmpty()) {
+                lines.add("")
+                sourceLines.add(-1)
+            }
             line.isEmpty() -> own.forEach { pending.add(it.first to null) }
             chordsOnly -> {
                 own.forEach { pending.add(it.first to null) }
@@ -2341,14 +2372,17 @@ private fun karaokeLyrics(content: String): KaraokeLyrics {
             else -> {
                 val index = lines.size
                 lines.add(line)
+                sourceLines.add(rawIndex)
                 val length = stripped.length.coerceAtLeast(1).toFloat()
-                val ownEvents = own.map { (name, pos) -> KaraokeChord(index, (pos / length).coerceIn(0f, 0.99f), name) }
+                val ownEvents = own.map { (name, pos) ->
+                    KaraokeChord(index, (pos / length).coerceIn(0f, 0.99f), name, karaokeDisplayIndex(stripped, pos))
+                }
                 val spreadCount = pending.count { it.second == null }
                 val spreadSpan = ownEvents.minOfOrNull { it.frac } ?: 1f
                 var k = 0
                 val pendingEvents = pending.map { (name, column) ->
                     val frac = if (column != null) column / length else (k++).toFloat() / spreadCount * spreadSpan
-                    KaraokeChord(index, frac.coerceIn(0f, 0.99f), name)
+                    KaraokeChord(index, frac.coerceIn(0f, 0.99f), name, column?.let { karaokeDisplayIndex(stripped, it) })
                 }
                 pending.clear()
                 // Stable sort: at an equal spot the line's own chord comes last, so it wins.
@@ -2356,8 +2390,11 @@ private fun karaokeLyrics(content: String): KaraokeLyrics {
             }
         }
     }
-    while (lines.lastOrNull()?.isEmpty() == true) lines.removeAt(lines.lastIndex)
-    return KaraokeLyrics(lines, chords)
+    while (lines.lastOrNull()?.isEmpty() == true) {
+        lines.removeAt(lines.lastIndex)
+        sourceLines.removeAt(sourceLines.lastIndex)
+    }
+    return KaraokeLyrics(lines, chords, sourceLines)
 }
 
 /** The chord in effect at [frac] of the way through lyric [line]; before line 0, the song's first chord. */
@@ -2370,17 +2407,143 @@ private fun karaokeChordAt(chords: List<KaraokeChord>, line: Int, frac: Float): 
     return current
 }
 
+/** A lyric word's sung time (seconds), and its [start, end) characters in display line [line]. */
+private class KaraokeWord(val line: Int, val start: Int, val end: Int, val t: Float, val te: Float)
+
+/** When display line [line] is sung: its first word's start to its last word's end, in seconds. */
+private class KaraokeLineSpan(val line: Int, val start: Float, val end: Float)
+
+private class KaraokeTimings(val words: List<KaraokeWord>, val spans: List<KaraokeLineSpan>)
+
+/** Below this share of words actually heard in the audio, timings are too guessy to drive the view. */
+private const val KARAOKE_MIN_COVERAGE = 0.4
+/** How long the lyrics take to glide from one sung line to the next. */
+private const val KARAOKE_GLIDE_S = 0.5f
+
 /**
- * The lyrics, big and centered, with their scroll position driven by [player]'s playback position:
- * the lyrics are padded so that a fraction f of the way through the track puts the point f of the
- * way through the words on the reading line (KARAOKE_READING_LINE_FRACTION down the view) -- so the
- * first line starts there and the last line arrives there as the song ends. Pausing stops the
- * scroll. Dragging the lyrics nudges them ahead of / behind the track, and that offset sticks for
- * the rest of the song. [onChordChange] gets the chord written at the reading line as it changes.
+ * Places align_lyrics.py's word timings ([json], from SongRepository.getWordTimings) onto
+ * [lyrics]' display lines: each timed word goes to the display line made from its content line,
+ * found by its text in order along that line. Null when there are no usable timings, in which case
+ * the view falls back to scrolling by track progress.
+ */
+private fun karaokeTimings(json: String?, lyrics: KaraokeLyrics): KaraokeTimings? {
+    if (json == null) return null
+    val root = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return null
+    if (root.optDouble("coverage", 0.0) < KARAOKE_MIN_COVERAGE) return null
+    val array = root.optJSONArray("words") ?: return null
+    val displayLineFor = HashMap<Int, Int>()
+    lyrics.sourceLines.forEachIndexed { display, source -> if (source >= 0) displayLineFor[source] = display }
+    val searchFrom = HashMap<Int, Int>()
+    val words = mutableListOf<KaraokeWord>()
+    for (i in 0 until array.length()) {
+        val w = array.optJSONObject(i) ?: continue
+        if (w.isNull("t")) continue
+        val line = displayLineFor[w.optInt("line", -1)] ?: continue
+        val text = w.optString("w")
+        if (text.isEmpty()) continue
+        val at = lyrics.lines[line].indexOf(text, searchFrom[line] ?: 0)
+        if (at < 0) continue
+        searchFrom[line] = at + text.length
+        val t = w.getDouble("t").toFloat()
+        val te = w.optDouble("te", t.toDouble()).toFloat()
+        words += KaraokeWord(line, at, at + text.length, t, maxOf(t, te))
+    }
+    if (words.isEmpty()) return null
+    // Line starts never go backwards, so the glide between lines always moves forward in time.
+    val spans = mutableListOf<KaraokeLineSpan>()
+    var lastStart = 0f
+    words.groupBy { it.line }.forEach { (line, lineWords) ->
+        val start = maxOf(lineWords.first().t, lastStart)
+        spans += KaraokeLineSpan(line, start, maxOf(lineWords.last().te, start))
+        lastStart = start
+    }
+    return KaraokeTimings(words, spans)
+}
+
+/** Index into [KaraokeTimings.words] of the word being sung at [time]: the last one started, or -1. */
+private fun karaokeCurrentWord(timings: KaraokeTimings, time: Float): Int {
+    var current = -1
+    timings.words.forEachIndexed { i, w -> if (w.t <= time) current = i }
+    return current
+}
+
+/**
+ * Where (y within the lyrics column, from [lineTop]) the reading line should be at [time]: on the
+ * line being sung, holding there while it's sung, then gliding to the next line over the last
+ * KARAOKE_GLIDE_S before it starts. Before the first sung line it waits on that line; after the
+ * last, it stays put.
+ */
+private fun karaokeTimedY(spans: List<KaraokeLineSpan>, time: Float, lineTop: (Int) -> Float): Float {
+    val i = spans.indexOfLast { it.start <= time }
+    if (i < 0) return lineTop(spans.first().line)
+    val current = spans[i]
+    val next = spans.getOrNull(i + 1) ?: return lineTop(current.line)
+    val glideStart = maxOf(next.start - KARAOKE_GLIDE_S, current.start)
+    if (time <= glideStart || next.start <= glideStart) return lineTop(current.line)
+    val f = ((time - glideStart) / (next.start - glideStart)).coerceIn(0f, 1f)
+    val eased = f * f * (3 - 2 * f)
+    return lineTop(current.line) + (lineTop(next.line) - lineTop(current.line)) * eased
+}
+
+/** A chord change at [t] seconds into the track. */
+private class KaraokeChordTime(val t: Float, val name: String)
+
+/** Chords change this much before their word, so there's a moment to see the change coming. */
+private const val KARAOKE_CHORD_LEAD_S = 0.2f
+
+/**
+ * When each chord in [lyrics] is played, from the word timings: a chord starts with the word it
+ * sits over (partway through it when it's mid-word, like "satis[G]fied"), and one after a line's
+ * last word starts as that word ends. Intro chords from a bracket-only line are spread evenly over
+ * the gap before their line is sung. Chords on lines with no timed words are left out.
+ */
+private fun karaokeChordTimes(lyrics: KaraokeLyrics, timings: KaraokeTimings): List<KaraokeChordTime> {
+    val wordsByLine = timings.words.groupBy { it.line }
+    val out = mutableListOf<KaraokeChordTime>()
+    lyrics.chords.groupBy { it.line }.forEach { (line, chords) ->
+        val words = wordsByLine[line] ?: return@forEach
+        val lineStart = words.first().t
+        val gapStart = minOf(timings.spans.lastOrNull { it.line < line }?.end ?: 0f, lineStart)
+        val intro = chords.filter { it.col == null }
+        intro.forEachIndexed { k, c -> out += KaraokeChordTime(gapStart + (lineStart - gapStart) * k / intro.size, c.name) }
+        chords.forEach { c ->
+            val col = c.col ?: return@forEach
+            val word = words.firstOrNull { it.end > col }
+            val t = when {
+                word == null -> words.last().te
+                col <= word.start -> word.t
+                else -> word.t + (word.te - word.t) * (col - word.start) / (word.end - word.start)
+            }
+            out += KaraokeChordTime(t, c.name)
+        }
+    }
+    return out.sortedBy { it.t }
+}
+
+/** The chord playing at [time]: the last change at or before it (with the lead), else the first one. */
+private fun karaokeChordAtTime(times: List<KaraokeChordTime>, time: Float): String? =
+    times.lastOrNull { it.t <= time + KARAOKE_CHORD_LEAD_S }?.name ?: times.firstOrNull()?.name
+
+/**
+ * The lyrics, big and centered, with their scroll position driven by [player]'s playback position.
+ *
+ * With word timings ([wordTimingsJson], from align_lyrics.py): the line being sung sits on the
+ * reading line (KARAOKE_READING_LINE_FRACTION down the view) and the lyrics glide to each next
+ * line as it starts; on that line, words already sung are colored and the current word is marked.
+ *
+ * Without them: the lyrics are padded so that a fraction f of the way through the track puts the
+ * point f of the way through the words on the reading line -- so the first line starts there and
+ * the last line arrives there as the song ends.
+ *
+ * Either way, pausing stops the scroll, and dragging the lyrics nudges them ahead of / behind the
+ * track; that offset sticks for the rest of the song. [onChordChange] gets the current chord as
+ * it changes: timed to the words when there are timings (karaokeChordTimes), otherwise the chord
+ * written at the reading line.
  */
 @Composable
 private fun KaraokeLyricsView(
     song: Song,
+    wordTimingsJson: String?,
     player: MediaPlayer?,
     playerReady: Boolean,
     onChordChange: (String?) -> Unit,
@@ -2389,6 +2552,10 @@ private fun KaraokeLyricsView(
     key(song.id) {
         val lyrics = remember(song.content) { karaokeLyrics(song.content) }
         val lines = lyrics.lines
+        val timings = remember(lyrics, wordTimingsJson) { karaokeTimings(wordTimingsJson, lyrics) }
+        val chordTimes = remember(lyrics, timings) {
+            timings?.let { karaokeChordTimes(lyrics, it) }?.takeIf { it.isNotEmpty() }
+        }
         val scrollState = rememberScrollState()
         var nudgePx by remember { mutableStateOf(0) }
         // Each lyric line's top and height within the scrolling column, filled in at layout.
@@ -2397,18 +2564,45 @@ private fun KaraokeLyricsView(
         // Bumped when a line's measured position changes, so the chord is recomputed after layout
         // and not just on scroll.
         var layoutVersion by remember { mutableStateOf(0) }
+        // Index into timings.words of the word being sung, or -1.
+        var currentWord by remember { mutableStateOf(-1) }
+        // Set from inside BoxWithConstraints below, where the viewport height is known.
+        var readingLinePx by remember { mutableStateOf(0f) }
 
-        LaunchedEffect(player, playerReady) {
+        // With timed chords, show the first one until playback starts moving it.
+        LaunchedEffect(chordTimes) {
+            chordTimes?.let { onChordChange(it.first().name) }
+        }
+
+        LaunchedEffect(player, playerReady, timings) {
             if (player == null || !playerReady) return@LaunchedEffect
+            var shownChord: String? = null
             while (true) {
                 // runCatching: the player can be released between ticks (skip/back) before this
                 // effect is cancelled, and a released MediaPlayer throws on every call.
                 val (positionMs, playerDurationMs) = runCatching { player.currentPosition to player.duration }
                     .getOrNull() ?: break
-                val durationMs = if (playerDurationMs > 0) playerDurationMs.toLong() else (song.durationMs ?: 0L)
-                if (durationMs > 0) {
-                    val progress = (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
-                    val expected = (scrollState.maxValue * progress).roundToInt()
+                val expected: Int? = if (timings != null) {
+                    val time = positionMs / 1000f
+                    currentWord = karaokeCurrentWord(timings, time)
+                    if (chordTimes != null) {
+                        val chord = karaokeChordAtTime(chordTimes, time)
+                        if (chord != shownChord) {
+                            shownChord = chord
+                            onChordChange(chord)
+                        }
+                    }
+                    if (readingLinePx > 0f && lineHeights.any { it > 0 }) {
+                        (karaokeTimedY(timings.spans, time) { lineTops[it] } - readingLinePx).roundToInt()
+                    } else null
+                } else {
+                    val durationMs = if (playerDurationMs > 0) playerDurationMs.toLong() else (song.durationMs ?: 0L)
+                    if (durationMs > 0) {
+                        val progress = (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+                        (scrollState.maxValue * progress).roundToInt()
+                    } else null
+                }
+                if (expected != null) {
                     if (scrollState.isScrollInProgress) {
                         // The singer is dragging (or flinging) -- remember where they put it.
                         nudgePx = scrollState.value - expected
@@ -2424,13 +2618,15 @@ private fun KaraokeLyricsView(
         BoxWithConstraints(modifier = modifier) {
             val viewportHeight = maxHeight
             val readingLine = viewportHeight * KARAOKE_READING_LINE_FRACTION
-            val readingLinePx = with(LocalDensity.current) { readingLine.toPx() }
+            val readingLinePxHere = with(LocalDensity.current) { readingLine.toPx() }
+            SideEffect { readingLinePx = readingLinePxHere }
 
-            // Whatever sits on the reading line decides the chord -- so it follows a nudge too.
-            LaunchedEffect(lyrics, readingLinePx) {
+            // Untimed: whatever sits on the reading line decides the chord -- so it follows a nudge too.
+            LaunchedEffect(lyrics, readingLinePxHere, chordTimes) {
+                if (chordTimes != null) return@LaunchedEffect
                 snapshotFlow { scrollState.value to layoutVersion }
                     .map { (scroll, _) ->
-                        val y = scroll + readingLinePx + 1f
+                        val y = scroll + readingLinePxHere + 1f
                         var line = -1
                         for (i in lines.indices) if (lineTops[i] <= y) line = i else break
                         val frac = if (line >= 0 && lineHeights[line] > 0) {
@@ -2450,6 +2646,7 @@ private fun KaraokeLyricsView(
                     .height(48.dp)
                     .background(Color(0xFF64B5F6).copy(alpha = 0.12f), RoundedCornerShape(8.dp))
             )
+            val currentLine = timings?.words?.getOrNull(currentWord)?.line ?: -1
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
@@ -2469,8 +2666,13 @@ private fun KaraokeLyricsView(
                     )
                 }
                 lines.forEachIndexed { index, line ->
+                    val text = if (timings != null && index == currentLine) {
+                        karaokeSungLine(line, timings, currentWord)
+                    } else {
+                        AnnotatedString(line.ifEmpty { " " })
+                    }
                     Text(
-                        text = line.ifEmpty { " " },
+                        text = text,
                         fontSize = 26.sp,
                         lineHeight = 36.sp,
                         fontWeight = FontWeight.Medium,
@@ -2490,6 +2692,28 @@ private fun KaraokeLyricsView(
                 }
                 Spacer(modifier = Modifier.height(viewportHeight - readingLine))
             }
+        }
+    }
+}
+
+/**
+ * The line being sung, with the words already sung on it colored and the current word
+ * ([currentWord], an index into timings.words) also shaded behind -- color and background only,
+ * so the centered line never reflows as the highlight moves.
+ */
+private fun karaokeSungLine(line: String, timings: KaraokeTimings, currentWord: Int): AnnotatedString {
+    val sung = Color(0xFF64B5F6)
+    val currentLine = timings.words[currentWord].line
+    return buildAnnotatedString {
+        append(line)
+        timings.words.forEachIndexed { i, w ->
+            if (w.line != currentLine || i > currentWord) return@forEachIndexed
+            val style = if (i == currentWord) {
+                SpanStyle(color = sung, background = sung.copy(alpha = 0.22f))
+            } else {
+                SpanStyle(color = sung)
+            }
+            addStyle(style, w.start, w.end)
         }
     }
 }
@@ -4442,6 +4666,7 @@ fun SongListScreen(
     if (selectedSong != null) {
         SongDetailScreen(
             song = selectedSong,
+            songRepository = songRepository,
             onBack = { onSelectedSongChange(null) },
             onEdit = { isEditingSelected = true },
             modifier = modifier
@@ -4619,6 +4844,103 @@ private const val AUTO_SCROLL_COUNTDOWN_SECONDS = 20
 
 private enum class ScrollMode { IDLE, COUNTDOWN, SCROLLING }
 
+/** How far down the lyrics viewport the line being sung sits while a song view follows the audio. */
+private const val FOLLOW_READING_LINE_FRACTION = 0.3f
+
+/**
+ * When each line of the song content (index = content line, as align_lyrics.py numbers them) is
+ * sung, from the word timing JSON (SongRepository.getWordTimings); null when there are none or
+ * too few words were heard to trust them (same KARAOKE_MIN_COVERAGE bar as Karaoke).
+ */
+private fun contentLineSpans(json: String?): List<KaraokeLineSpan>? {
+    if (json == null) return null
+    val root = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return null
+    if (root.optDouble("coverage", 0.0) < KARAOKE_MIN_COVERAGE) return null
+    val array = root.optJSONArray("words") ?: return null
+    // Content line -> (first word start, last word end), in lyric order.
+    val byLine = LinkedHashMap<Int, Pair<Float, Float>>()
+    for (i in 0 until array.length()) {
+        val w = array.optJSONObject(i) ?: continue
+        if (w.isNull("t")) continue
+        val line = w.optInt("line", -1).takeIf { it >= 0 } ?: continue
+        val t = w.getDouble("t").toFloat()
+        val te = maxOf(t, w.optDouble("te", t.toDouble()).toFloat())
+        byLine[line] = byLine[line]?.let { (start, end) -> start to maxOf(end, te) } ?: (t to te)
+    }
+    if (byLine.isEmpty()) return null
+    // Line starts never go backwards, so gliding between lines always moves forward in time.
+    var lastStart = 0f
+    return byLine.map { (line, span) ->
+        val start = maxOf(span.first, lastStart)
+        lastStart = start
+        KaraokeLineSpan(line, start, maxOf(span.second, start))
+    }
+}
+
+/**
+ * While [positionMs] gives a playback position (the song's own mp3 is playing -- not a guitar
+ * track, whose timing differs), keeps [scrollState] on the line being sung: that line sits
+ * FOLLOW_READING_LINE_FRACTION down the viewport, gliding to each next line as it starts (same
+ * motion as Karaoke, karaokeTimedY). [lineTops] holds each content line's top within the
+ * scrolling content, filled in at layout. Dragging nudges it ahead/behind and the offset sticks.
+ * Returns true while it's driving the scroll, so the caller can stand down its own auto-scroll.
+ */
+@Composable
+private fun followSungLine(
+    scrollState: ScrollState,
+    spans: List<KaraokeLineSpan>?,
+    lineTops: FloatArray,
+    viewportHeightPx: () -> Int,
+    positionMs: () -> Int?
+): Boolean {
+    val position by rememberUpdatedState(positionMs)
+    val viewport by rememberUpdatedState(viewportHeightPx)
+    var following by remember { mutableStateOf(false) }
+    LaunchedEffect(spans, lineTops) {
+        if (spans == null) {
+            following = false
+            return@LaunchedEffect
+        }
+        var nudgePx = 0
+        while (true) {
+            val ms = position()
+            following = ms != null
+            if (ms != null) {
+                val y = karaokeTimedY(spans, ms / 1000f) { lineTops.getOrElse(it) { 0f } }
+                val expected = (y - viewport() * FOLLOW_READING_LINE_FRACTION).roundToInt()
+                if (scrollState.isScrollInProgress) {
+                    nudgePx = scrollState.value - expected
+                } else {
+                    val target = (expected + nudgePx).coerceIn(0, scrollState.maxValue)
+                    if (target != scrollState.value) scrollState.scrollTo(target)
+                }
+            }
+            delay(KARAOKE_TICK_MS)
+        }
+    }
+    return following
+}
+
+/**
+ * The song content as rows, one per content line -- chord-annotated lines via ChordLine, the rest
+ * as plain monospace text -- recording each row's top into [lineTops] for followSungLine.
+ */
+@Composable
+private fun ChordedLyricsRows(content: String, fontSize: TextUnit, lineTops: FloatArray) {
+    content.lines().forEachIndexed { index, rawLine ->
+        Box(modifier = Modifier.onGloballyPositioned { coords ->
+            if (index < lineTops.size) lineTops[index] = coords.positionInParent().y
+        }) {
+            if (rawLine.contains(Regex("""\[[^]]+]"""))) {
+                ChordLine(rawLine)
+            } else {
+                val line = normalizeWhitespace(rawLine).trim()
+                Text(text = line.ifEmpty { " " }, fontSize = fontSize, fontFamily = FontFamily.Monospace)
+            }
+        }
+    }
+}
+
 /**
  * The read-it-while-you-play part of a song: title, artist/key/capo/tempo line, and the
  * chord-annotated lyrics with touch-to-start auto-scroll. Shared by Songbook's SongDetailScreen
@@ -4626,7 +4948,15 @@ private enum class ScrollMode { IDLE, COUNTDOWN, SCROLLING }
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SongPerformanceView(song: Song, modifier: Modifier = Modifier) {
+private fun SongPerformanceView(
+    song: Song,
+    modifier: Modifier = Modifier,
+    // align_lyrics.py word timings and the song mp3's playback position (null when it isn't
+    // playing): together they make the view follow the singing instead of auto-scrolling at a
+    // fixed speed. The Gig passes neither -- there's no audio there.
+    wordTimingsJson: String? = null,
+    audioPositionMs: () -> Int? = { null }
+) {
     // Keyed on song.id so moving to another song (The Gig's Prev/Next) starts back at the top
     // with auto-scroll idle, rather than inheriting the previous song's scroll position.
     key(song.id) {
@@ -4643,6 +4973,20 @@ private fun SongPerformanceView(song: Song, modifier: Modifier = Modifier) {
         var semitones by remember { mutableStateOf(0) }
         val content = remember(song.content, semitones) { transposeContent(song.content, semitones) }
         val density = LocalDensity.current
+        val lineSpans = remember(wordTimingsJson) { contentLineSpans(wordTimingsJson) }
+        val lineTops = remember(song.content) { FloatArray(song.content.lines().size) }
+        var viewportHeightPx by remember { mutableStateOf(0) }
+        val following = followSungLine(
+            scrollState = scrollState,
+            spans = if (autoScrollEnabled) lineSpans else null,
+            lineTops = lineTops,
+            viewportHeightPx = { viewportHeightPx },
+            positionMs = audioPositionMs
+        )
+        // Following the audio replaces the touch-to-start scroll; cancel one already under way.
+        LaunchedEffect(following) {
+            if (following) touchCount = 0
+        }
 
         LaunchedEffect(touchCount) {
             // touchCount drops back to 0 when auto-scroll is switched off, cancelling any
@@ -4726,10 +5070,13 @@ private fun SongPerformanceView(song: Song, modifier: Modifier = Modifier) {
                     },
                     label = {
                         Text(
-                            text = when (scrollMode) {
+                            text = when {
+                                following -> "♪ Following song"
+                                else -> when (scrollMode) {
                                 ScrollMode.COUNTDOWN -> "Auto-scroll in ${countdownSeconds}s"
                                 ScrollMode.SCROLLING -> "▶ Auto-scrolling"
                                 ScrollMode.IDLE -> "Auto-scroll"
+                                }
                             },
                             fontSize = 14.sp
                         )
@@ -4742,26 +5089,21 @@ private fun SongPerformanceView(song: Song, modifier: Modifier = Modifier) {
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .onSizeChanged { viewportHeightPx = it.height }
                     .verticalScroll(scrollState)
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             // Observe the down event at the Initial pass so we detect every touch
                             // (including the start of a manual drag-to-reposition) without
                             // consuming it or interfering with the scrollable's own gesture handling.
+                            // While following the audio, a drag is a nudge, not a countdown.
                             awaitFirstDown(pass = PointerEventPass.Initial)
-                            if (autoScrollEnabled) touchCount++
+                            if (autoScrollEnabled && !following) touchCount++
                         }
                     }
                     .padding(top = 4.dp)
             ) {
-                content.lines().forEach { rawLine ->
-                    if (rawLine.contains(Regex("""\[[^]]+]"""))) {
-                        ChordLine(rawLine)
-                    } else {
-                        val line = normalizeWhitespace(rawLine).trim()
-                        Text(text = line.ifEmpty { " " }, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
-                    }
-                }
+                ChordedLyricsRows(content, 18.sp, lineTops)
             }
         }
     }
@@ -4770,6 +5112,7 @@ private fun SongPerformanceView(song: Song, modifier: Modifier = Modifier) {
 @Composable
 fun SongDetailScreen(
     song: Song,
+    songRepository: SongRepository,
     onBack: () -> Unit,
     onEdit: (Song) -> Unit,
     modifier: Modifier = Modifier
@@ -4842,8 +5185,23 @@ fun SongDetailScreen(
         }
     }
 
+    // align_lyrics.py word timings, so the lyrics follow the singing while the studio version plays.
+    var wordTimingsJson by remember(song.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(song.id) {
+        wordTimingsJson = songRepository.getWordTimings(song.id)
+    }
+
     Column(modifier = modifier.fillMaxHeight()) {
-        SongPerformanceView(song = song, modifier = Modifier.weight(1f).fillMaxWidth())
+        SongPerformanceView(
+            song = song,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            wordTimingsJson = wordTimingsJson,
+            // Only the studio version: the guitar track is a different recording, timed differently.
+            audioPositionMs = {
+                mediaPlayer?.takeIf { isPlayingAudio && !useGuitarVersion }
+                    ?.let { runCatching { it.currentPosition }.getOrNull() }
+            }
+        )
 
         fun selectVersion(useGuitar: Boolean) {
             if (useGuitarVersion == useGuitar) return
@@ -4964,6 +5322,7 @@ fun RecordingStudioScreen(
     } else {
         RecordingSessionScreen(
             song = song,
+            songRepository = songRepository,
             onBack = { selectedSong = null },
             modifier = modifier
         )
@@ -5301,6 +5660,7 @@ internal fun boostAudioGain(input: File, output: File, gain: Float) {
 @Composable
 private fun RecordingSessionScreen(
     song: Song,
+    songRepository: SongRepository,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -5337,6 +5697,29 @@ private fun RecordingSessionScreen(
     val songAudioFile = remember(song.id) { findAudioFile(context, song.title, song.artist) }
     var songAudioPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
     var isSongAudioPlaying by remember(song.id) { mutableStateOf(false) }
+
+    // align_lyrics.py word timings: while the song audio plays, the teleprompter follows the
+    // singing (followSungLine) instead of scrolling at a fixed speed.
+    var wordTimingsJson by remember(song.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(song.id) {
+        wordTimingsJson = songRepository.getWordTimings(song.id)
+    }
+    val lineSpans = remember(wordTimingsJson) { contentLineSpans(wordTimingsJson) }
+    val lineTops = remember(song.content) { FloatArray(song.content.lines().size) }
+    var viewportHeightPx by remember { mutableStateOf(0) }
+    val following = followSungLine(
+        scrollState = scrollState,
+        spans = lineSpans,
+        lineTops = lineTops,
+        viewportHeightPx = { viewportHeightPx },
+        positionMs = {
+            songAudioPlayer?.takeIf { isSongAudioPlaying }?.let { runCatching { it.currentPosition }.getOrNull() }
+        }
+    )
+    // Following the audio replaces the tap-to-start scroll; cancel one already under way.
+    LaunchedEffect(following) {
+        if (following) touchCount = 0
+    }
 
     var guitarTrackFile by remember(song.id) { mutableStateOf(findGuitarAudioFile(context, song.title, song.artist)) }
     var guitarPlayer by remember(song.id) { mutableStateOf<MediaPlayer?>(null) }
@@ -5537,7 +5920,10 @@ private fun RecordingSessionScreen(
     }
 
     LaunchedEffect(touchCount) {
-        if (touchCount == 0) return@LaunchedEffect
+        if (touchCount == 0) {
+            scrollMode = ScrollMode.IDLE
+            return@LaunchedEffect
+        }
 
         scrollMode = ScrollMode.COUNTDOWN
         for (secondsLeft in AUTO_SCROLL_COUNTDOWN_SECONDS downTo 1) {
@@ -5802,7 +6188,14 @@ private fun RecordingSessionScreen(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
-                when (scrollMode) {
+                if (following) {
+                    Text(
+                        text = "♪ Following song",
+                        color = Color(0xFF64B5F6),
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                } else when (scrollMode) {
                     ScrollMode.COUNTDOWN -> Text(
                         text = "Auto-scroll starting in $countdownSeconds…",
                         color = Color(0xFF64B5F6),
@@ -5821,23 +6214,18 @@ private fun RecordingSessionScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .onSizeChanged { viewportHeightPx = it.height }
                         .verticalScroll(scrollState)
                         .pointerInput(Unit) {
                             awaitEachGesture {
                                 awaitFirstDown(pass = PointerEventPass.Initial)
-                                touchCount++
+                                // While following the audio, a drag is a nudge, not a countdown.
+                                if (!following) touchCount++
                             }
                         }
                         .padding(top = 4.dp)
                 ) {
-                    song.content.lines().forEach { rawLine ->
-                        if (rawLine.contains(Regex("""\[[^]]+]"""))) {
-                            ChordLine(rawLine)
-                        } else {
-                            val line = normalizeWhitespace(rawLine).trim()
-                            Text(text = line.ifEmpty { " " }, fontSize = 16.sp, fontFamily = FontFamily.Monospace)
-                        }
-                    }
+                    ChordedLyricsRows(song.content, 16.sp, lineTops)
                 }
             }
         }
