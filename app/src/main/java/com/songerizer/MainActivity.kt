@@ -167,6 +167,7 @@ import com.songerizer.server.AppServerService
 import com.songerizer.server.AppServerState
 import com.songerizer.ui.theme.SongerizerTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -495,7 +496,8 @@ private val ABOUT_ENTRIES = listOf(
         "The Gig",
         "The Gig is for when you're the one playing. Pick a playlist as your set list and step " +
             "through it song by song—lyrics and chords up front, auto-scroll on a tap, and the " +
-            "screen stays awake so it doesn't go dark mid-verse."
+            "screen stays awake so it doesn't go dark mid-verse. Tap ▶ to play the song along " +
+            "with you and the chords and lyrics scroll in time with it, just like Karaoke."
     ),
     AboutEntry(
         "FHz",
@@ -1733,7 +1735,10 @@ private fun PlaylistPickerList(
  * playlist as the set list and it steps through the songs one at a time in Songbook's song view
  * (SongPerformanceView -- chords over lyrics, touch-to-start auto-scroll), with Prev/Next and a
  * set-list overlay to jump around, plus a quick in-place edit (SongQuickEditor) for fixing a
- * song mid-set. No audio here; the screen is kept awake while a set is up.
+ * song mid-set. The lyrics are laid out like Karaoke's, on a reading line; ▶ plays the song's
+ * audio (found like Karaoke's) and the chords and lyrics then follow it the way Karaoke's do.
+ * Unlike Karaoke, nothing plays until asked and songs don't advance on their own. The screen is
+ * kept awake while a set is up.
  */
 @Composable
 private fun GigScreen(
@@ -1762,11 +1767,38 @@ private fun GigScreen(
     var editMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
+    // Audio for the current song, started with ▶ (same Guitar Backing Tracks rule as Karaoke).
+    var guitarTrackSongIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    // True once the current player has finished preparing -- guards pause/resume and the lyrics'
+    // position polling against a player that's still in prepareAsync().
+    var playerReady by remember { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var isLoadingTrack by remember { mutableStateOf(false) }
+    // The guitar track is a different recording from the one the word timings were made from.
+    var playingGuitarTrack by remember { mutableStateOf(false) }
+    var loadJob by remember { mutableStateOf<Job?>(null) }
+
     LaunchedEffect(Unit) {
         val songs = songRepository.getAllSongs("title COLLATE NOCASE")
         allSongs = songs
         playlists = DynamicPlaylists.getAll(context, songs) + playlistRepository.getAllPlaylists()
         isLoadingPlaylists = false
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { mediaPlayer?.release() }
+    }
+
+    fun releasePlayer() {
+        loadJob?.cancel()
+        loadJob = null
+        isLoadingTrack = false
+        mediaPlayer?.release()
+        mediaPlayer = null
+        isPlaying = false
+        playerReady = false
+        playingGuitarTrack = false
     }
 
     fun startGig(playlist: Playlist) {
@@ -1780,15 +1812,22 @@ private fun GigScreen(
                 statusMessage = "That playlist has no songs."
                 return@launch
             }
+            releasePlayer()
             statusMessage = null
             setIndex = 0
             showSetList = false
+            guitarTrackSongIds = if (playlist.id == DynamicPlaylists.GUITAR_BACKING_TRACKS_ID) {
+                songs.map { it.id }.toSet()
+            } else {
+                emptySet()
+            }
             setName = playlist.name
             setList = if (shuffle) songs.shuffled() else songs
         }
     }
 
     fun backToPlaylists() {
+        releasePlayer()
         setList = emptyList()
         setIndex = 0
         showSetList = false
@@ -1845,10 +1884,72 @@ private fun GigScreen(
         songRepository.updateLastViewed(currentSong.id)
     }
 
+    // align_lyrics.py's word timings for the current song, tagged with its id so a previous song's
+    // timings are never applied to the next one while these load.
+    var wordTimings by remember { mutableStateOf<Pair<Int, String?>?>(null) }
+    LaunchedEffect(currentSong.id) {
+        wordTimings = currentSong.id to songRepository.getWordTimings(currentSong.id)
+    }
+
     fun goTo(index: Int) {
-        if (index in setList.indices) setIndex = index
+        if (index in setList.indices && index != setIndex) {
+            releasePlayer()
+            setIndex = index
+        }
         showSetList = false
         editMessage = null
+    }
+
+    // ▶: the first press finds the song's audio (downloading it if need be) and starts it; after
+    // that it pauses and resumes. Once the track ends, ▶ plays it again from the top.
+    fun togglePlay() {
+        mediaPlayer?.let { player ->
+            if (!playerReady) return
+            if (player.isPlaying) {
+                player.pause()
+                isPlaying = false
+            } else {
+                player.start()
+                isPlaying = true
+            }
+            return
+        }
+        if (isLoadingTrack) return
+        val song = currentSong
+        editMessage = null
+        isLoadingTrack = true
+        loadJob = scope.launch {
+            val guitarFile = if (song.id in guitarTrackSongIds) findGuitarAudioFile(context, song.title, song.artist) else null
+            val file = guitarFile ?: findOrDownloadSongAudio(context, song)
+            isLoadingTrack = false
+            loadJob = null
+            if (file == null) {
+                editMessage = "Couldn't find audio for \"${song.title}\"."
+                return@launch
+            }
+            val player = MediaPlayer()
+            mediaPlayer = player
+            playingGuitarTrack = guitarFile != null
+            player.setOnPreparedListener {
+                // Guards against a stale callback from a player that's since been superseded.
+                if (mediaPlayer === player) {
+                    player.start()
+                    isPlaying = true
+                    playerReady = true
+                }
+            }
+            player.setOnCompletionListener {
+                // Keep the finished player, and the lyrics parked at the end; ▶ plays it again.
+                if (mediaPlayer === player) isPlaying = false
+            }
+            try {
+                player.setDataSource(file.absolutePath)
+                player.prepareAsync()
+            } catch (e: Exception) {
+                releasePlayer()
+                editMessage = "Couldn't play \"${song.title}\": ${e.message}"
+            }
+        }
     }
 
     // Swap the edited copy into the set in place so the view shows it immediately, without
@@ -1906,10 +2007,25 @@ private fun GigScreen(
                 }
             }
         } else {
-            SongPerformanceView(song = currentSong, modifier = Modifier.weight(1f).fillMaxWidth())
-            setList.getOrNull(setIndex + 1)?.let { next ->
+            SongPerformanceView(
+                song = currentSong,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                wordTimingsJson = wordTimings?.takeIf { it.first == currentSong.id && !playingGuitarTrack }?.second,
+                // Non-null whenever there's a prepared player, paused included, so pausing just
+                // holds the lyrics where they are (as in Karaoke).
+                audioPositionMs = {
+                    mediaPlayer?.takeIf { playerReady }?.let { runCatching { it.currentPosition }.getOrNull() }
+                },
+                karaokeLayout = true,
+                audioDurationMs = {
+                    mediaPlayer?.takeIf { playerReady }?.let { runCatching { it.duration }.getOrNull() }
+                        ?.takeIf { it > 0 } ?: currentSong.durationMs?.toInt()
+                }
+            )
+            val next = setList.getOrNull(setIndex + 1)
+            if (isLoadingTrack || next != null) {
                 Text(
-                    text = "Next: ${next.title}",
+                    text = if (isLoadingTrack) "Finding the audio…" else "Next: ${next?.title}",
                     fontSize = 14.sp,
                     color = Color.Gray,
                     maxLines = 1,
@@ -1929,12 +2045,19 @@ private fun GigScreen(
             actions = listOf(
                 IconAction("⏮", "Previous song", enabled = setIndex > 0) { goTo(setIndex - 1) },
                 IconAction(
+                    glyph = if (isPlaying) "⏸" else "▶",
+                    description = if (isPlaying) "Pause" else "Play the song",
+                    enabled = mediaPlayer == null || playerReady,
+                    isLoading = isLoadingTrack
+                ) { togglePlay() },
+                IconAction(
                     glyph = "☰",
                     description = "Set list",
                     containerColor = if (showSetList) Color(0xFF1E88E5) else null
                 ) { showSetList = !showSetList },
                 IconAction("⏭", "Next song", enabled = setIndex < setList.size - 1) { goTo(setIndex + 1) },
                 IconAction("✏", "Edit song", enabled = !showSetList) {
+                    releasePlayer()
                     editMessage = null
                     isEditing = true
                 },
@@ -1945,6 +2068,18 @@ private fun GigScreen(
             )
         )
     }
+}
+
+/**
+ * The song's own audio file: the local mp3 if there is one, otherwise the top YouTube result for
+ * its title and artist, downloaded into place (same as DJ Bees). Null if neither works out.
+ */
+private suspend fun findOrDownloadSongAudio(context: Context, song: Song): File? {
+    findAudioFile(context, song.title, song.artist)?.let { return it }
+    val destination = audioFileFor(context, song.title, song.artist) ?: return null
+    val query = listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" ")
+    val topResult = searchYouTube(query).getOrNull()?.firstOrNull() ?: return null
+    return if (downloadYouTubeAudio(topResult.url, destination).isSuccess) destination else null
 }
 
 /**
@@ -2015,22 +2150,8 @@ private fun KaraokeScreen(
         if (setList.isEmpty()) return@LaunchedEffect
         val song = setList[setIndex]
         isLoadingTrack = true
-        var audioFile = if (song.id in guitarTrackSongIds) {
-            findGuitarAudioFile(context, song.title, song.artist) ?: findAudioFile(context, song.title, song.artist)
-        } else {
-            findAudioFile(context, song.title, song.artist)
-        }
-        if (audioFile == null) {
-            val destination = audioFileFor(context, song.title, song.artist)
-            if (destination != null) {
-                val query = listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" ")
-                val topResult = searchYouTube(query).getOrNull()?.firstOrNull()
-                if (topResult != null) {
-                    downloadYouTubeAudio(topResult.url, destination).onSuccess { audioFile = destination }
-                }
-            }
-        }
-        val resolved = audioFile
+        val resolved = (if (song.id in guitarTrackSongIds) findGuitarAudioFile(context, song.title, song.artist) else null)
+            ?: findOrDownloadSongAudio(context, song)
         isLoadingTrack = false
         if (resolved == null) {
             if (setIndex < setList.size - 1) {
@@ -4819,7 +4940,7 @@ private fun parseChordLine(line: String): List<ChordWord> {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ChordLine(line: String) {
+private fun ChordLine(line: String, lyricColor: Color = Color.Unspecified) {
     FlowRow {
         parseChordLine(normalizeWhitespace(line)).forEach { (chord, text) ->
             Column {
@@ -4831,7 +4952,7 @@ private fun ChordLine(line: String) {
                     fontFamily = FontFamily.Monospace
                 )
                 if (text.isNotEmpty()) {
-                    Text(text = text, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
+                    Text(text = text, fontSize = 18.sp, fontFamily = FontFamily.Monospace, color = lyricColor)
                 }
             }
         }
@@ -4843,6 +4964,9 @@ private const val AUTO_SCROLL_TICK_MS = 50L
 private const val AUTO_SCROLL_COUNTDOWN_SECONDS = 20
 
 private enum class ScrollMode { IDLE, COUNTDOWN, SCROLLING }
+
+/** Karaoke's color for sung words, used for the line being sung in a chorded song view. */
+private val SUNG_LINE_COLOR = Color(0xFF64B5F6)
 
 /** How far down the lyrics viewport the line being sung sits while a song view follows the audio. */
 private const val FOLLOW_READING_LINE_FRACTION = 0.3f
@@ -4877,13 +5001,19 @@ private fun contentLineSpans(json: String?): List<KaraokeLineSpan>? {
     }
 }
 
+/** What followSungLine is doing: whether it's driving the scroll, and the content line being sung (-1 if none). */
+private class SungLineFollow(val following: Boolean, val line: Int)
+
 /**
  * While [positionMs] gives a playback position (the song's own mp3 is playing -- not a guitar
  * track, whose timing differs), keeps [scrollState] on the line being sung: that line sits
- * FOLLOW_READING_LINE_FRACTION down the viewport, gliding to each next line as it starts (same
- * motion as Karaoke, karaokeTimedY). [lineTops] holds each content line's top within the
- * scrolling content, filled in at layout. Dragging nudges it ahead/behind and the offset sticks.
- * Returns true while it's driving the scroll, so the caller can stand down its own auto-scroll.
+ * [readingFraction] down the viewport, gliding to each next line as it starts (same motion as
+ * Karaoke, karaokeTimedY). [lineTops] holds each content line's top within the scrolling content,
+ * filled in at layout. Dragging nudges it ahead/behind and the offset sticks.
+ *
+ * Without [spans] but with [durationMs] (The Gig, whose lyrics are padded like Karaoke's so the
+ * scroll range is exactly the lyrics' height), it scrolls by track progress instead: a fraction f
+ * through the track puts the point f through the lyrics on the reading line.
  */
 @Composable
 private fun followSungLine(
@@ -4891,23 +5021,39 @@ private fun followSungLine(
     spans: List<KaraokeLineSpan>?,
     lineTops: FloatArray,
     viewportHeightPx: () -> Int,
-    positionMs: () -> Int?
-): Boolean {
+    positionMs: () -> Int?,
+    readingFraction: Float = FOLLOW_READING_LINE_FRACTION,
+    durationMs: (() -> Int?)? = null
+): SungLineFollow {
     val position by rememberUpdatedState(positionMs)
     val viewport by rememberUpdatedState(viewportHeightPx)
+    val duration by rememberUpdatedState(durationMs)
+    val byProgress = durationMs != null
     var following by remember { mutableStateOf(false) }
-    LaunchedEffect(spans, lineTops) {
-        if (spans == null) {
+    var line by remember { mutableStateOf(-1) }
+    LaunchedEffect(spans, lineTops, byProgress, readingFraction) {
+        if (spans == null && !byProgress) {
             following = false
+            line = -1
             return@LaunchedEffect
         }
         var nudgePx = 0
         while (true) {
             val ms = position()
-            following = ms != null
-            if (ms != null) {
-                val y = karaokeTimedY(spans, ms / 1000f) { lineTops.getOrElse(it) { 0f } }
-                val expected = (y - viewport() * FOLLOW_READING_LINE_FRACTION).roundToInt()
+            val expected: Int? = when {
+                ms == null -> null
+                spans != null -> {
+                    val time = ms / 1000f
+                    line = spans.lastOrNull { it.start <= time }?.line ?: -1
+                    val y = karaokeTimedY(spans, time) { lineTops.getOrElse(it) { 0f } }
+                    (y - viewport() * readingFraction).roundToInt()
+                }
+                else -> duration?.invoke()?.takeIf { it > 0 }?.let { total ->
+                    (scrollState.maxValue * (ms.toFloat() / total).coerceIn(0f, 1f)).roundToInt()
+                }
+            }
+            following = expected != null
+            if (expected != null) {
                 if (scrollState.isScrollInProgress) {
                     nudgePx = scrollState.value - expected
                 } else {
@@ -4918,24 +5064,26 @@ private fun followSungLine(
             delay(KARAOKE_TICK_MS)
         }
     }
-    return following
+    return SungLineFollow(following, line)
 }
 
 /**
  * The song content as rows, one per content line -- chord-annotated lines via ChordLine, the rest
- * as plain monospace text -- recording each row's top into [lineTops] for followSungLine.
+ * as plain monospace text -- recording each row's top into [lineTops] for followSungLine. The
+ * lyrics of row [highlightLine] (the line being sung, or -1) are colored like Karaoke's sung words.
  */
 @Composable
-private fun ChordedLyricsRows(content: String, fontSize: TextUnit, lineTops: FloatArray) {
+private fun ChordedLyricsRows(content: String, fontSize: TextUnit, lineTops: FloatArray, highlightLine: Int = -1) {
     content.lines().forEachIndexed { index, rawLine ->
         Box(modifier = Modifier.onGloballyPositioned { coords ->
             if (index < lineTops.size) lineTops[index] = coords.positionInParent().y
         }) {
+            val lyricColor = if (index == highlightLine) SUNG_LINE_COLOR else Color.Unspecified
             if (rawLine.contains(Regex("""\[[^]]+]"""))) {
-                ChordLine(rawLine)
+                ChordLine(rawLine, lyricColor)
             } else {
                 val line = normalizeWhitespace(rawLine).trim()
-                Text(text = line.ifEmpty { " " }, fontSize = fontSize, fontFamily = FontFamily.Monospace)
+                Text(text = line.ifEmpty { " " }, fontSize = fontSize, fontFamily = FontFamily.Monospace, color = lyricColor)
             }
         }
     }
@@ -4953,9 +5101,14 @@ private fun SongPerformanceView(
     modifier: Modifier = Modifier,
     // align_lyrics.py word timings and the song mp3's playback position (null when it isn't
     // playing): together they make the view follow the singing instead of auto-scrolling at a
-    // fixed speed. The Gig passes neither -- there's no audio there.
+    // fixed speed.
     wordTimingsJson: String? = null,
-    audioPositionMs: () -> Int? = { null }
+    audioPositionMs: () -> Int? = { null },
+    // The Gig: lay the lyrics out like Karaoke's -- padded so the first line starts on a marked
+    // reading line and the last can reach it -- and, while a track plays without usable word
+    // timings (or it's the guitar track), scroll by track progress over [audioDurationMs].
+    karaokeLayout: Boolean = false,
+    audioDurationMs: () -> Int? = { null }
 ) {
     // Keyed on song.id so moving to another song (The Gig's Prev/Next) starts back at the top
     // with auto-scroll idle, rather than inheriting the previous song's scroll position.
@@ -4976,13 +5129,19 @@ private fun SongPerformanceView(
         val lineSpans = remember(wordTimingsJson) { contentLineSpans(wordTimingsJson) }
         val lineTops = remember(song.content) { FloatArray(song.content.lines().size) }
         var viewportHeightPx by remember { mutableStateOf(0) }
-        val following = followSungLine(
+        val readingFraction = if (karaokeLayout) KARAOKE_READING_LINE_FRACTION else FOLLOW_READING_LINE_FRACTION
+        val follow = followSungLine(
             scrollState = scrollState,
             spans = if (autoScrollEnabled) lineSpans else null,
             lineTops = lineTops,
             viewportHeightPx = { viewportHeightPx },
-            positionMs = audioPositionMs
+            positionMs = audioPositionMs,
+            readingFraction = readingFraction,
+            durationMs = if (karaokeLayout && autoScrollEnabled) audioDurationMs else null
         )
+        val following = follow.following
+        // For the touch handler below, which is set up once and would otherwise see a stale value.
+        val followingNow by rememberUpdatedState(following)
         // Following the audio replaces the touch-to-start scroll; cancel one already under way.
         LaunchedEffect(following) {
             if (following) touchCount = 0
@@ -5085,25 +5244,47 @@ private fun SongPerformanceView(
                 )
             }
 
-            Column(
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .onSizeChanged { viewportHeightPx = it.height }
-                    .verticalScroll(scrollState)
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            // Observe the down event at the Initial pass so we detect every touch
-                            // (including the start of a manual drag-to-reposition) without
-                            // consuming it or interfering with the scrollable's own gesture handling.
-                            // While following the audio, a drag is a nudge, not a countdown.
-                            awaitFirstDown(pass = PointerEventPass.Initial)
-                            if (autoScrollEnabled && !following) touchCount++
-                        }
-                    }
-                    .padding(top = 4.dp)
             ) {
-                ChordedLyricsRows(content, 18.sp, lineTops)
+                val readingLine = with(density) { (viewportHeightPx * readingFraction).toDp() }
+                if (karaokeLayout && viewportHeightPx > 0) {
+                    // Faint band marking the reading line, behind the words (as in Karaoke).
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .offset(y = readingLine - 6.dp)
+                            .height(60.dp)
+                            .background(Color(0xFF64B5F6).copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                // Observe the down event at the Initial pass so we detect every touch
+                                // (including the start of a manual drag-to-reposition) without
+                                // consuming it or interfering with the scrollable's own gesture handling.
+                                // While following the audio, a drag is a nudge, not a countdown.
+                                awaitFirstDown(pass = PointerEventPass.Initial)
+                                if (autoScrollEnabled && !followingNow) touchCount++
+                            }
+                        }
+                        .padding(top = 4.dp)
+                ) {
+                    // Top + bottom padding add up to one viewport, so the scroll range equals the
+                    // lyrics' own height and track progress maps straight onto it (as in Karaoke).
+                    if (karaokeLayout) Spacer(modifier = Modifier.height(readingLine))
+                    ChordedLyricsRows(content, 18.sp, lineTops, highlightLine = if (karaokeLayout) follow.line else -1)
+                    if (karaokeLayout) {
+                        Spacer(modifier = Modifier.height(with(density) { viewportHeightPx.toDp() } - readingLine))
+                    }
+                }
             }
         }
     }
@@ -5715,7 +5896,7 @@ private fun RecordingSessionScreen(
         positionMs = {
             songAudioPlayer?.takeIf { isSongAudioPlaying }?.let { runCatching { it.currentPosition }.getOrNull() }
         }
-    )
+    ).following
     // Following the audio replaces the tap-to-start scroll; cancel one already under way.
     LaunchedEffect(following) {
         if (following) touchCount = 0

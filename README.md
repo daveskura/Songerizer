@@ -96,10 +96,10 @@ timings below (they live in its `songs.word_timings` column).
 
 ## Lyric timing (`align_lyrics.py`)
 
-Karaoke, the Songbook song view and the Recording Studio can follow the singing
-while a song's mp3 plays: the line being sung stays on screen, and in Karaoke
-the current word is highlighted and the chord box changes as each chord comes
-up. That needs per-word timings for each song, which `align_lyrics.py` makes on
+Karaoke, The Gig, the Songbook song view and the Recording Studio can follow
+the singing while a song's mp3 plays: the line being sung stays on screen, and
+in Karaoke the current word is highlighted and the chord box changes as each
+chord comes up. That needs per-word timings for each song, which `align_lyrics.py` makes on
 the PC with faster-whisper: it transcribes the mp3 with word timestamps, lines
 those up with the written lyrics in `songs.content`, and stores the result as
 JSON in `songs.word_timings`.
@@ -138,6 +138,25 @@ FROM songs WHERE word_timings IS NOT NULL ORDER BY coverage;
 `coverage` is the share of lyric words actually heard in the audio. Below 0.4
 the app ignores the timings and falls back to its old fixed-pace scrolling;
 around 0.4–0.5 is worth a listen, or a rerun with `--force --model medium`.
+
+### The Gig
+
+The Gig (Android and `gig.html`) lays the chords and lyrics out like Karaoke:
+there's a faint reading line about a third of the way down, and the song is
+padded so its first line starts on that line and its last line can reach it.
+The **▶** button plays the song's audio, using the same lookup as Karaoke: the
+local mp3, or a YouTube download if there isn't one. On the Guitar Backing
+Tracks playlist it plays the `_guitar` track. While the audio plays:
+
+- **With word timings:** the line being sung sits on the reading line, glides
+  to the next line as it starts, and its lyrics turn blue.
+- **Without word timings, or on a `_guitar` track:** the lyrics scroll in step
+  with how far through the track you are.
+
+Pausing holds the lyrics where they are, and dragging nudges them ahead or
+behind for the rest of the song. Unlike Karaoke, nothing plays until you press
+▶, and songs don't advance on their own. Changing songs or opening Edit stops
+the audio. With no audio playing, the tap-to-start auto-scroll works as before.
 
 Limits: alignment is in lyric order, so a chorus written once but sung three
 times only times one of them; "la la la" passages and dense mixes match poorly.
