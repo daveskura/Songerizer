@@ -16,7 +16,6 @@ import com.songerizer.ml.MiniLmEmbedder
 import com.songerizer.server.routes.AdminRoutes
 import com.songerizer.server.routes.ClaudeRoutes
 import com.songerizer.server.routes.FrequencyRoutes
-import com.songerizer.server.routes.GeminiRoutes
 import com.songerizer.server.routes.PlaylistRoutes
 import com.songerizer.server.routes.RecordingRoutes
 import com.songerizer.server.routes.SearchRoutes
@@ -74,7 +73,6 @@ class SongerizerServer(
     private val adminRoutes = AdminRoutes(context, localDatabase, songRepository)
     private val youTubeRoutes = YouTubeRoutes(context, songRepository, einsteinRepository, miniLmEmbedder)
     private val claudeRoutes = ClaudeRoutes()
-    private val geminiRoutes = GeminiRoutes()
     private val recordingRoutes = RecordingRoutes(context, songRepository)
     private val settingsRoutes = SettingsRoutes(context)
     private val iconOverrideDir = File(context.getExternalFilesDir(null), "custom_icons")
@@ -232,6 +230,11 @@ class SongerizerServer(
         SONG_WORD_TIMINGS_REGEX.matchEntire(path)?.let { m ->
             if (method == "GET") return writeJson(output, 200, songRoutes.wordTimings(m.groupValues[1].toInt()))
         }
+        SONG_LYRIC_SYNC_REGEX.matchEntire(path)?.let { m ->
+            val id = m.groupValues[1].toInt()
+            if (method == "GET") return writeJson(output, 200, songRoutes.lyricSync(id))
+            if (method == "POST") return writeJson(output, 200, songRoutes.requestLyricResync(id))
+        }
 
         // Recording Studio: take slots + guitar backing track
         RECORDING_SLOT_REGEX.matchEntire(path)?.let { m ->
@@ -295,8 +298,6 @@ class SongerizerServer(
         // Claude (Dylan/Rockyokie "Ask Claude for lyrics & chords")
         if (method == "POST" && path == "/api/claude/lyrics") return writeJson(output, 200, claudeRoutes.lyrics(bodyJson(req, input, output)))
 
-        // Gemini fallback for the same "Ask ... for lyrics & chords" buttons
-        if (method == "POST" && path == "/api/gemini/lyrics") return writeJson(output, 200, geminiRoutes.lyrics(bodyJson(req, input, output)))
 
         // Shared song (native "Share to web" button -> shared.html)
         if (method == "GET" && path == "/api/shared-song") return writeJson(output, 200, sharedSongJson())
@@ -739,6 +740,7 @@ class SongerizerServer(
         private val REEMBED_ROUTE_REGEX = Regex("^/api/songs/reembed/(start|status|cancel)$")
         private val SONG_FETCH_AUDIO_REGEX = Regex("^/api/songs/(\\d+)/fetch-audio$")
         private val SONG_WORD_TIMINGS_REGEX = Regex("^/api/songs/(\\d+)/word-timings$")
+        private val SONG_LYRIC_SYNC_REGEX = Regex("^/api/songs/(\\d+)/lyric-sync$")
         private val RECORDINGS_REGEX = Regex("^/api/songs/(\\d+)/recordings$")
         private val RECORDING_SLOT_REGEX = Regex("^/api/songs/(\\d+)/recordings/(\\d+)$")
         private val GUITAR_TRACK_UPLOAD_REGEX = Regex("^/api/songs/(\\d+)/guitar-track$")

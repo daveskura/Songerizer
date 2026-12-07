@@ -222,6 +222,68 @@ class SongRepository(private val localDatabase: LocalDatabase) {
         if (storedSha == currentSha) timings else null
     }
 
+    /**
+     * Where song [songId]'s lyric-to-audio sync stands. [audioBytes] is the size of the song's
+     * mp3 now (null if it has none) -- timings made from a different-sized file count as stale,
+     * since the audio was replaced. Use LyricSyncJobs.describe for the sentence the editors show.
+     */
+    suspend fun getLyricSyncStatus(songId: Int, audioBytes: Long?): LyricSync = withContext(Dispatchers.IO) {
+        val (content, timings) = localDatabase.database.rawQuery(
+            "SELECT content, word_timings FROM songs WHERE id = ?",
+            arrayOf(songId.toString())
+        ).use { c ->
+            if (!c.moveToFirst()) return@withContext LyricSync(LyricSync.State.NONE, null)
+            (c.getString(0) ?: "") to (if (c.isNull(1)) null else c.getString(1))
+        }
+        lyricSyncOf(content, timings, audioBytes)
+    }
+
+    /** Every song's id, title, artist, content and word_timings -- for LyricSyncJobs' "what's out of date" scans. */
+    suspend fun getLyricSyncRows(): List<LyricSyncRow> = withContext(Dispatchers.IO) {
+        val rows = mutableListOf<LyricSyncRow>()
+        localDatabase.database.rawQuery("SELECT id, title, artist, content, word_timings FROM songs", null).use { c ->
+            while (c.moveToNext()) {
+                rows.add(LyricSyncRow(c.getInt(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "",
+                    if (c.isNull(4)) null else c.getString(4)))
+            }
+        }
+        rows
+    }
+
+    /** Drops a ⏱ re-sync request without touching the timings themselves. */
+    suspend fun clearLyricResyncFlag(songId: Int) = withContext(Dispatchers.IO) {
+        val existing = localDatabase.database.rawQuery(
+            "SELECT word_timings FROM songs WHERE id = ?", arrayOf(songId.toString())
+        ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null } ?: return@withContext
+        val json = runCatching { org.json.JSONObject(existing) }.getOrNull() ?: return@withContext
+        if (json.remove("resync") != null) {
+            localDatabase.database.execSQL("UPDATE songs SET word_timings = ? WHERE id = ?", arrayOf<Any>(json.toString(), songId))
+        }
+    }
+
+    /** Stores freshly made word timings (which also clears any re-sync request). */
+    suspend fun saveWordTimings(songId: Int, json: String) = withContext(Dispatchers.IO) {
+        localDatabase.database.execSQL("UPDATE songs SET word_timings = ? WHERE id = ?", arrayOf<Any>(json, songId))
+    }
+
+    /**
+     * Marks song [songId] for re-alignment by adding `"resync": true` to its word_timings JSON --
+     * align_lyrics.py looks for exactly that text. The existing timings stay in place (and keep
+     * working) until the new ones are written.
+     */
+    suspend fun requestLyricResync(songId: Int) = withContext(Dispatchers.IO) {
+        val existing = localDatabase.database.rawQuery(
+            "SELECT word_timings FROM songs WHERE id = ?",
+            arrayOf(songId.toString())
+        ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null }
+        val json = existing?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } ?: org.json.JSONObject()
+        json.put("resync", true)
+        localDatabase.database.execSQL(
+            "UPDATE songs SET word_timings = ? WHERE id = ?",
+            arrayOf<Any>(json.toString(), songId)
+        )
+    }
+
     suspend fun updateLastViewed(songId: Int) = withContext(Dispatchers.IO) {
         localDatabase.database.execSQL(
             "UPDATE songs SET last_viewed=CURRENT_TIMESTAMP WHERE id = ?",
@@ -246,6 +308,8 @@ class SongRepository(private val localDatabase: LocalDatabase) {
         rank: String = ""
     ): Int =
         withContext(Dispatchers.IO) {
+            // Edited lyrics make a synced song's timings stale -- let on-device sync catch up.
+            com.songerizer.lyricsync.LyricSyncJobs.nudge()
             val db = localDatabase.database
             val matchId = songId ?: db.rawQuery(
                 "SELECT id FROM songs WHERE title = ? AND IFNULL(artist, '') = ? LIMIT 1",
@@ -292,4 +356,31 @@ class SongRepository(private val localDatabase: LocalDatabase) {
     suspend fun deleteSong(songId: Int) = withContext(Dispatchers.IO) {
         localDatabase.database.execSQL("DELETE FROM songs WHERE id = ?", arrayOf(songId))
     }
+}
+
+/** A song's lyric-to-audio sync status (see [SongRepository.getLyricSyncStatus]). */
+data class LyricSync(val state: State, val coverage: Double?) {
+    /** NONE: never synced. STALE: synced, but the lyrics or audio changed since. REQUESTED: ⏱ tapped. */
+    enum class State { NONE, STALE, REQUESTED, CURRENT }
+}
+
+data class LyricSyncRow(val id: Int, val title: String, val artist: String, val content: String, val wordTimings: String?)
+
+/** Works out a [LyricSync] from a song's content, its word_timings JSON, and its mp3's current size. */
+fun lyricSyncOf(content: String, timings: String?, audioBytes: Long?): LyricSync {
+    val json = timings?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+    val coverage = json?.optDouble("coverage")?.takeIf { !it.isNaN() }
+    val digest = java.security.MessageDigest.getInstance("SHA-1").digest(content.toByteArray(Charsets.UTF_8))
+    val currentSha = digest.joinToString("") { "%02x".format(it) }.take(12)
+    val storedAudio = json?.optLong("audio_bytes", -1L)?.takeIf { it >= 0 }
+    val state = when {
+        json == null -> LyricSync.State.NONE
+        !json.has("lyrics_sha") -> if (json.optBoolean("resync")) LyricSync.State.REQUESTED else LyricSync.State.NONE
+        // Changed lyrics/audio outrank a ⏱ request: those timings belong to something that's gone.
+        json.optString("lyrics_sha") != currentSha -> LyricSync.State.STALE
+        storedAudio != null && audioBytes != null && storedAudio != audioBytes -> LyricSync.State.STALE
+        json.optBoolean("resync") -> LyricSync.State.REQUESTED
+        else -> LyricSync.State.CURRENT
+    }
+    return LyricSync(state, coverage)
 }

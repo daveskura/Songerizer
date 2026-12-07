@@ -143,7 +143,7 @@ async function askAiForLyrics(provider, btnId, label) {
   try {
     const result = await fetchJson("/api/" + provider + "/lyrics", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, artist: $("editArtist").value.trim() })
+      body: JSON.stringify({ title, artist: $("editArtist").value.trim(), content: $("editContent").value })
     });
     if (result.ok) $("editContent").value = result.content;
     else $("editMsg").textContent = label + " request failed: " + result.message;
@@ -151,6 +151,24 @@ async function askAiForLyrics(provider, btnId, label) {
     $("editMsg").textContent = label + " request failed: " + e.message;
   } finally {
     $(btnId).disabled = false;
+  }
+}
+
+// Shows (GET) or starts (POST) a song's lyric-to-audio sync, which runs on the tablet (see
+// LyricSyncJobs); keeps polling while it's queued or running so the progress stays current.
+let lyricSyncTimer = null;
+async function lyricSync(id, method) {
+  clearTimeout(lyricSyncTimer);
+  const out = $("syncStatus");
+  if (!out) return;
+  try {
+    const j = await fetchJson("/api/songs/" + id + "/lyric-sync", { method });
+    if (!$("syncStatus")) return; // editor closed meanwhile
+    out.textContent = j.description;
+    if ($("resyncBtn")) $("resyncBtn").disabled = j.syncing;
+    if (j.syncing || /queued/.test(j.description)) lyricSyncTimer = setTimeout(() => lyricSync(id, "GET"), 2000);
+  } catch (err) {
+    out.textContent = "Lyric sync: " + err.message;
   }
 }
 
@@ -194,16 +212,22 @@ function renderDetail() {
       <textarea id="editContent" placeholder="Lyrics / Chords" style="min-height:220px">${escapeHtml(e.content)}</textarea>
       <div class="msg err" id="editMsg" style="margin:8px 0"></div>
       <div class="row">
-        <button id="askGeminiBtn" class="secondary">✨ Ask Gemini for lyrics & chords</button>
+        <button id="askClaudeBtn" class="secondary" title="Empty lyrics box: Claude fetches lyrics &amp; chords. Lyrics already there: Claude adds or fixes the chords on them.">✨ Ask Claude for chords</button>
         <button id="saveBtn">💾 ${e.id ? "Update" : "Save"}</button>
         <button id="cancelBtn" class="secondary">Cancel</button>
+        ${e.id ? `<button id="resyncBtn" class="secondary" title="Sync lyrics to audio: works out when each word is sung, for the karaoke highlight. Use after changing the lyrics or mp3, or if the highlight drifts. Runs on the tablet.">⏱ Sync lyrics to audio</button>` : ""}
         ${e.id ? `<button id="deleteBtn" class="danger">🗑 Delete</button>` : ""}
       </div>
+      ${e.id ? `<div class="sub" id="syncStatus" style="margin-top:6px"></div>` : ""}
     `;
-    $("askGeminiBtn").onclick = () => askAiForLyrics("gemini", "askGeminiBtn", "Gemini");
+    $("askClaudeBtn").onclick = () => askAiForLyrics("claude", "askClaudeBtn", "Claude");
     $("saveBtn").onclick = () => saveEdit();
     $("cancelBtn").onclick = () => cancelEdit();
-    if (e.id) $("deleteBtn").onclick = () => deleteEditingSong();
+    if (e.id) {
+      $("deleteBtn").onclick = () => deleteEditingSong();
+      $("resyncBtn").onclick = () => lyricSync(e.id, "POST");
+      lyricSync(e.id, "GET");
+    }
     return;
   }
 

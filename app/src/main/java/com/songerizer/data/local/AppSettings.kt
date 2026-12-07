@@ -31,12 +31,7 @@ object AppSettings {
         get() = prefs.getString(KEY_ANTHROPIC_KEY, null)?.takeIf { it.isNotBlank() }
         set(value) = prefs.edit().putString(KEY_ANTHROPIC_KEY, value?.ifBlank { null }).apply()
 
-    var geminiApiKeyOverride: String?
-        get() = prefs.getString(KEY_GEMINI_KEY, null)?.takeIf { it.isNotBlank() }
-        set(value) = prefs.edit().putString(KEY_GEMINI_KEY, value?.ifBlank { null }).apply()
-
     val effectiveAnthropicApiKey: String get() = anthropicApiKeyOverride ?: BuildConfig.ANTHROPIC_API_KEY
-    val effectiveGeminiApiKey: String get() = geminiApiKeyOverride ?: BuildConfig.GEMINI_API_KEY
 
     var sharedSongId: Int?
         get() = prefs.getInt(KEY_SHARED_SONG_ID, -1).takeIf { it >= 0 }
@@ -56,7 +51,6 @@ object AppSettings {
 
     private const val KEY_DISPLAY_NAME = "display_name"
     private const val KEY_ANTHROPIC_KEY = "anthropic_api_key"
-    private const val KEY_GEMINI_KEY = "gemini_api_key"
     private const val KEY_SHARED_SONG_ID = "shared_song_id"
     private const val KEY_SHARED_SONG_AT = "shared_song_at"
     private const val KEY_AUTO_SCROLL_ENABLED = "auto_scroll_enabled"

@@ -15,7 +15,9 @@ class ClaudeRoutes {
         val title = body.optString("title").trim()
         require(title.isNotEmpty()) { "title is required" }
         val artist = body.optString("artist", "")
-        val content = fetchLyricsAndChordsFromClaude(title, artist).getOrElse {
+        // Lyrics already in the editor, if any: Claude then only adds/fixes chords on them.
+        val existing = body.optString("content", "")
+        val content = fetchLyricsAndChordsFromClaude(title, artist, existing).getOrElse {
             return@runBlocking JSONObject().put("ok", false).put("message", it.message ?: "Claude request failed")
         }
         JSONObject().put("ok", true).put("content", content)

@@ -23,13 +23,11 @@ class SettingsRoutes(context: Context) {
     fun get(): JSONObject = JSONObject()
         .put("displayName", AppSettings.displayName)
         .put("hasAnthropicKeyOverride", AppSettings.anthropicApiKeyOverride != null)
-        .put("hasGeminiKeyOverride", AppSettings.geminiApiKeyOverride != null)
 
     /** Never echoes key values back -- write-only, even though anyone who can reach admin.html can set them. */
     fun update(body: JSONObject): JSONObject {
         if (body.has("displayName")) AppSettings.displayName = body.optString("displayName").trim()
         if (body.has("anthropicApiKey")) AppSettings.anthropicApiKeyOverride = body.optString("anthropicApiKey").trim()
-        if (body.has("geminiApiKey")) AppSettings.geminiApiKeyOverride = body.optString("geminiApiKey").trim()
         return JSONObject().put("ok", true)
     }
 

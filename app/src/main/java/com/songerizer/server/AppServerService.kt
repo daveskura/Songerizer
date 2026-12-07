@@ -48,6 +48,7 @@ class AppServerService : Service() {
         if (server?.isAlive != true) {
             val localDatabase = LocalDatabase(applicationContext)
             val songRepository = SongRepository(localDatabase)
+            com.songerizer.lyricsync.LyricSyncJobs.init(applicationContext, songRepository)
             val playlistRepository = PlaylistRepository(localDatabase)
             val einsteinRepository = EinsteinRepository(localDatabase)
             val savedFrequencyRepository = SavedFrequencyRepository(localDatabase)

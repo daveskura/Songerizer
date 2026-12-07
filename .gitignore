@@ -24,3 +24,7 @@ batch_processing/__pycache__
 # align_lyrics.py per-song JSON copies (the real copy lives in songs.word_timings)
 /alignments/
 __pycache__/
+
+# Kotlin compiler caches and the native (CMake/NDK) build tree
+.kotlin/
+/app/.cxx/

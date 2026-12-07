@@ -8,6 +8,18 @@ Build and install the debug APK on a connected device/emulator:
 .\gradlew.bat installDebug
 ```
 
+On-device lyric sync (below) needs the whisper.cpp source, a git submodule. After a
+fresh clone, fetch it once:
+
+```powershell
+git submodule update --init
+```
+
+The first build then downloads the Android NDK and compiles whisper.cpp (several
+minutes; later builds reuse it). Without the submodule the app still builds, just
+without on-device sync: the ⏱ button then says it isn't available, and
+`align_lyrics.py` on the PC does the job instead.
+
 There is one `songs.db`: the copy at the repo root. The build stamps it into
 the APK's assets automatically (`syncSeedDatabase` in `app/build.gradle.kts`),
 and it's seeded to the device on first run — see `LocalDatabase.kt`.
@@ -94,23 +106,55 @@ swapped in and the app exits. Reopen it, tap Start server, reload the page.
 Backups and restores carry everything in `songs.db`, including the lyric word
 timings below (they live in its `songs.word_timings` column).
 
-## Lyric timing (`align_lyrics.py`)
+## Lyric timing
 
 Karaoke, The Gig, the Songbook song view and the Recording Studio can follow
 the singing while a song's mp3 plays: the line being sung stays on screen, and
 in Karaoke the current word is highlighted and the chord box changes as each
-chord comes up. That needs per-word timings for each song, which `align_lyrics.py` makes on
-the PC with faster-whisper: it transcribes the mp3 with word timestamps, lines
-those up with the written lyrics in `songs.content`, and stores the result as
-JSON in `songs.word_timings`.
+chord comes up. That needs per-word timings for each song: Whisper speech
+recognition transcribes the mp3 with word timestamps, those are lined up with the
+written lyrics in `songs.content`, and the result is stored as JSON in
+`songs.word_timings`. The tablet can do this itself, or the PC can with
+`align_lyrics.py` — both produce the same JSON.
 
-One-time setup: `pip install faster-whisper`.
+### On the tablet (⏱)
+
+After fixing a song's lyrics or audio, tap **⏱ Sync lyrics to audio** — in the
+song editor in the app, or on the song page of the website. Then leave the
+tablet alone for a few minutes: a song takes roughly 1–1.5× its length. The
+status line under the button and a "Syncing lyrics" notification show progress;
+the screen can sleep meanwhile.
+
+- The first sync downloads the speech model (Whisper `small.en`, ~190 MB) into the
+  app's storage — on Wi-Fi, once.
+- Saving edited lyrics, or downloading new audio, queues that song by itself
+  once the model is there; ⏱ also re-syncs a song that's already up to date.
+- **Admin -> Lyric sync -> "Sync all out-of-date songs"** works through every
+  song with no timings or with lyrics/audio changed since. It's slow (hours for a
+  big library), so it's best left overnight; Cancel stops it.
+- A re-sync of a song whose lyrics and audio haven't changed only replaces its
+  timings if it heard at least as many words — tablet timings never overwrite
+  better PC ones.
+- How it works (`app/src/main/java/com/songerizer/lyricsync/`): the mp3 is decoded
+  to 16 kHz, whisper.cpp (`app/src/main/cpp/songwhisper.cpp`) transcribes it with
+  word timing from cross-attention (DTW), and `LyricAlignment.kt` — a port of
+  `align_lyrics.py`, checked against it by `LyricAlignmentTest` — matches words to
+  the lyrics. Stretches where lyrics went unheard (e.g. a chorus right after an
+  instrumental intro, which Whisper can write off as "[MUSIC]") get a second
+  listen, starting a few seconds later if need be; those words' timing is a
+  little looser.
+
+### On the PC (`align_lyrics.py`)
+
+Faster on a good PC, and better for the whole library in one go. One-time setup:
+`pip install faster-whisper`.
 
 With the tablet plugged in over USB and the app open on Admin with **Start
 server** tapped:
 
 ```powershell
-python align_lyrics.py                # every song that's new or has edited lyrics
+python align_lyrics.py --watch        # leave running: re-aligns songs as they change or get ⏱
+python align_lyrics.py                # every song that's new or has edited lyrics/audio
 python align_lyrics.py --limit 5      # just the next 5
 python align_lyrics.py --titles "Angie" --report --dry-run   # check one by ear, save nothing
 python align_lyrics.py --titles "Angie" --force --model medium   # redo one, more accurate
@@ -120,8 +164,10 @@ python align_lyrics.py --titles "Angie" --force --model medium   # redo one, mor
   tablet and writes back **only** `word_timings` — safe to keep using the app
   while it runs. Ctrl+C any time; rerunning carries on where it stopped.
 - **New songs:** just rerun it. Each result records a fingerprint of the lyrics
-  it was made from, so a run only picks up songs with no timings or with lyrics
-  edited since. The app checks the same fingerprint and ignores stale timings.
+  and the size of the audio it was made from, so a run only picks up songs with
+  no timings or with lyrics/audio changed since (or ⏱ tapped). The app checks the
+  same fingerprint and ignores stale timings.
+- `--host <tablet's IP>` works over Wi-Fi instead of USB.
 - Roughly 1–3 min per song on a CPU with the default `small` model; the whole
   library is an overnight job.
 - `--local --db <songs.db> --audio-dir <folder>` runs against files on the PC
@@ -138,6 +184,8 @@ FROM songs WHERE word_timings IS NOT NULL ORDER BY coverage;
 `coverage` is the share of lyric words actually heard in the audio. Below 0.4
 the app ignores the timings and falls back to its old fixed-pace scrolling;
 around 0.4–0.5 is worth a listen, or a rerun with `--force --model medium`.
+The `model` field says where timings came from (`small` = PC,
+`whisper.cpp small.en-q5_1` = tablet).
 
 ### The Gig
 
@@ -162,3 +210,17 @@ Limits: alignment is in lyric order, so a chorus written once but sung three
 times only times one of them; "la la la" passages and dense mixes match poorly.
 Following only applies to a song's own mp3 — the `_guitar` backing tracks are
 different recordings, timed differently.
+
+## Button help
+
+Many buttons are icons only. In the app, **long-press** any icon button to see
+what it does, or tap the **?** at the end of a toolbar for a list of that
+screen's buttons. On the website, long-press (or hover) a button, or tap the
+**?** in the top-right corner for a legend of the page's icon buttons.
+
+## Chords from Claude
+
+**✨ Ask Claude for chords** (song editor in the app; song page on the website)
+asks Claude for the song's lyrics with chords, or — if the box already has
+lyrics — adds or fixes the chords on them. It needs a Claude API key, set in
+Admin settings. (This replaced the earlier Gemini integration.)

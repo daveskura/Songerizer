@@ -47,7 +47,7 @@
     <textarea id="saveContent" placeholder="Lyrics / Chords" style="min-height:220px;width:100%"></textarea>
     <div class="msg err" id="saveMsg" style="margin:8px 0"></div>
     <div class="row">
-      <button id="askGeminiBtn" class="secondary">✨ Ask Gemini for lyrics & chords</button>
+      <button id="askClaudeBtn" class="secondary" title="Empty lyrics box: Claude fetches lyrics &amp; chords. Lyrics already there: Claude adds or fixes the chords on them.">✨ Ask Claude for chords</button>
       <button id="saveBtn">💾 Save</button>
       <a id="watchLink" href="#" target="_blank" rel="noopener"><button class="danger" type="button">▶ Watch on YouTube</button></a>
     </div>
@@ -127,7 +127,7 @@ async function askAiForLyrics(provider, btnId, label) {
   try {
     const result = await fetchJson("/api/" + provider + "/lyrics", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, artist: $("saveArtist").value.trim() })
+      body: JSON.stringify({ title, artist: $("saveArtist").value.trim(), content: $("saveContent").value })
     });
     if (result.ok) $("saveContent").value = result.content;
     else $("saveMsg").textContent = label + " request failed: " + result.message;
@@ -137,7 +137,7 @@ async function askAiForLyrics(provider, btnId, label) {
     $(btnId).disabled = false;
   }
 }
-$("askGeminiBtn").onclick = () => askAiForLyrics("gemini", "askGeminiBtn", "Gemini");
+$("askClaudeBtn").onclick = () => askAiForLyrics("claude", "askClaudeBtn", "Claude");
 
 $("saveBtn").onclick = async () => {
   const title = $("saveTitle").value.trim();

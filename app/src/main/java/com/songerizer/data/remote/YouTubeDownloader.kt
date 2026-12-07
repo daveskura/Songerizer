@@ -163,6 +163,8 @@ suspend fun downloadYouTubeAudio(videoUrl: String, destination: File): Result<Un
             part.delete()
         }
         Log.d(TAG, "done: ${destination.length()} bytes")
+        // A replaced mp3 makes a synced song's timings stale -- let on-device sync catch up.
+        com.songerizer.lyricsync.LyricSyncJobs.nudge()
         Result.success(Unit)
     } catch (e: LinkageError) {
         Log.e(TAG, "LinkageError during download", e)

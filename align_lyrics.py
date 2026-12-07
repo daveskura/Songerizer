@@ -13,13 +13,21 @@ How it works:
      word take its time ("matched"); words in between get times interpolated from the nearest
      matched neighbours.
   4. Save the result as JSON in songs.word_timings (plus a copy in --out-dir). The JSON records a
-     fingerprint of the lyrics it was made from, so edited lyrics get re-aligned on the next run.
+     fingerprint of the lyrics and the mp3's size, so edited lyrics or replaced audio get
+     re-aligned on the next run.
 
 Usage -- tablet plugged in over USB, app open on Admin with "Start server" tapped:
-    python align_lyrics.py                       # every song that's new or has edited lyrics
+    python align_lyrics.py --watch               # leave running: aligns songs as they change
+    python align_lyrics.py                       # one pass over every song that needs it
     python align_lyrics.py --limit 5             # just the next 5, to try it
     python align_lyrics.py --titles "Angie" --report --dry-run   # check one by ear, save nothing
     python align_lyrics.py --titles "Angie" --force --model medium
+
+    The app can now do this itself on the tablet (⏱ "Sync lyrics to audio" in the song editors,
+    Admin > Lyric sync) with whisper.cpp, writing the same JSON -- this script remains for bulk
+    runs on a faster PC, and for devices/builds without on-device sync. --watch keeps it running:
+    editing a song's lyrics, replacing its audio, or tapping ⏱ gets that song re-aligned within a
+    minute or so. Add --host <tablet's IP> to do it over Wi-Fi instead of USB.
 
     Only the word_timings column is written (through the app's SQL endpoint), so it's safe to keep
     using the app while it runs. Ctrl+C anytime; rerunning picks up where it left off.
@@ -74,6 +82,11 @@ def tokenize_lyrics(content: str) -> list[dict]:
     """Returns [{w, s, e, line}] -- the word as written (chords removed), its [s, e) character
     offsets in content, and its 0-based line number. A chord inside a word ("satis[G]fied") is
     skipped over and the word continues."""
+    # Offsets are in UTF-16 code units, like the Kotlin and JavaScript strings the app indexes with
+    # them (and LyricAlignment.kt produces) -- they differ from Python's code points after an emoji.
+    u16 = [0]
+    for ch in content:
+        u16.append(u16[-1] + (2 if ord(ch) > 0xFFFF else 1))
     words = []
     offset = 0
     for line_no, line in enumerate(content.split("\n")):
@@ -104,8 +117,8 @@ def tokenize_lyrics(content: str) -> list[dict]:
             elif cur:
                 text = "".join(cur).strip("'’-")
                 if any(c.isalpha() for c in text) and not re.fullmatch(r"x\d+", text, re.I):
-                    line_words.append({"w": text, "s": line_start + cur_start, "e": line_start + cur_end,
-                                  "line": line_no})
+                    line_words.append({"w": text, "s": u16[line_start + cur_start], "e": u16[line_start + cur_end],
+                                       "line": line_no})
                 cur, cur_start, cur_end = [], None, None
             i += 1
         # Drop chord-only lines written without brackets ("D7   Am7   G"), and chord tokens with a
@@ -290,6 +303,15 @@ def audio_bases(title: str, artist: str | None) -> list[str]:
     return [b for i, b in enumerate(bases) if b and b not in bases[:i]]
 
 
+class SourceUnavailable(Exception):
+    """The tablet (or its server) can't be reached right now."""
+
+
+# The app's "Re-sync lyrics to audio" button adds "resync": true to the song's word_timings JSON
+# (SongRepository.requestLyricResync). Matched as text so it works without SQLite's JSON functions.
+RESYNC_SQL = "(word_timings LIKE '%\"resync\":true%')"
+
+
 class LocalSource:
     """A songs.db file plus an audio folder on this PC (e.g. a backup_from_tablet.ps1 folder)."""
 
@@ -299,7 +321,6 @@ class LocalSource:
         self.con = sqlite3.connect(db)
         self.con.row_factory = sqlite3.Row
         self.audio_dir = audio_dir
-        self.audio_names = {p.name.lower(): p for p in audio_dir.glob("*.mp3")} if audio_dir.is_dir() else {}
 
     def ensure_column(self) -> None:
         cols = {r["name"] for r in self.con.execute("PRAGMA table_info(songs)")}
@@ -308,17 +329,25 @@ class LocalSource:
             self.con.commit()
 
     def songs(self) -> list[dict]:
+        audio_names = {p.name.lower(): p for p in self.audio_dir.glob("*.mp3")} if self.audio_dir.is_dir() else {}
         cols = {r["name"] for r in self.con.execute("PRAGMA table_info(songs)")}
-        stored = "json_extract(word_timings, '$.lyrics_sha')" if "word_timings" in cols else "NULL"
-        rows = self.con.execute(
-            f"SELECT id, title, artist, content, {stored} AS stored_sha FROM songs ORDER BY title COLLATE NOCASE")
-        return [dict(r) for r in rows]
+        if "word_timings" in cols:
+            extra = (f"json_extract(word_timings, '$.lyrics_sha') AS stored_sha, "
+                     f"json_extract(word_timings, '$.audio_bytes') AS stored_audio_bytes, {RESYNC_SQL} AS resync")
+        else:
+            extra = "NULL AS stored_sha, NULL AS stored_audio_bytes, 0 AS resync"
+        rows = self.con.execute(f"SELECT id, title, artist, content, {extra} FROM songs ORDER BY title COLLATE NOCASE")
+        songs = [dict(r) for r in rows]
+        for s in songs:
+            s["audio"] = None
+            for base in audio_bases(s["title"], s["artist"]):
+                if (hit := audio_names.get(f"{base}.mp3".lower())) is not None:
+                    s["audio"] = (hit, hit.stat().st_size)
+                    break
+        return songs
 
-    def fetch_audio(self, song: dict) -> Path | None:
-        for base in audio_bases(song["title"], song["artist"]):
-            if (hit := self.audio_names.get(f"{base}.mp3".lower())) is not None:
-                return hit
-        return None
+    def fetch_audio(self, song: dict) -> Path:
+        return song["audio"][0]
 
     def release_audio(self, path: Path) -> None:
         pass
@@ -329,23 +358,33 @@ class LocalSource:
 
 
 class TabletSource:
-    """The live songs.db and audio on the tablet, through the app's Admin HTTP server over USB
-    (adb forward). Reads with SELECTs, downloads each mp3 to a temp file, and writes back only the
-    word_timings column -- so it never overwrites anything else changed on the tablet."""
+    """The live songs.db and audio on the tablet, through the app's Admin HTTP server -- over USB
+    (adb forward) by default, or over Wi-Fi with --host. Reads with SELECTs, downloads each mp3 to
+    a temp file, and writes back only the word_timings column -- so it never overwrites anything
+    else changed on the tablet."""
 
-    def __init__(self, port: int):
-        try:
-            subprocess.run(["adb", "forward", f"tcp:{port}", f"tcp:{port}"], check=True, capture_output=True)
-        except (OSError, subprocess.CalledProcessError) as e:
-            sys.exit(f"adb forward failed ({e}). Is the tablet plugged in with USB debugging on?")
-        self.base = f"http://127.0.0.1:{port}"
+    def __init__(self, port: int, host: str | None):
+        self.port, self.host = port, host
+        self.base = f"http://{host or '127.0.0.1'}:{port}"
+        self.json1: bool | None = None
+
+    def _connect(self) -> None:
+        if not self.host:
+            try:
+                subprocess.run(["adb", "forward", f"tcp:{self.port}", f"tcp:{self.port}"], check=True,
+                               capture_output=True)
+            except (OSError, subprocess.CalledProcessError) as e:
+                raise SourceUnavailable(f"adb forward failed ({e}). Is the tablet plugged in with USB debugging on?")
         try:
             manifest = self._get_json("/api/backup-manifest")
         except OSError:
-            sys.exit(f"Couldn't reach the app at {self.base}. Open the app, go to Admin, tap 'Start server', then retry.")
-        self.audio_paths = {f["path"].split("/", 1)[1].lower(): f["path"]
+            raise SourceUnavailable(
+                f"Couldn't reach the app at {self.base}. Open the app, go to Admin, tap 'Start server'.")
+        # name (lowercased) -> (server path, size in bytes); refreshed every pass so replaced audio is seen.
+        self.audio_files = {f["path"].split("/", 1)[1].lower(): (f["path"], f["bytes"])
                             for f in manifest["files"] if f["path"].startswith("audio/")}
-        self.json1 = "error" not in self.query("SELECT json_extract('{\"a\":1}', '$.a')")
+        if self.json1 is None:
+            self.json1 = "error" not in self.query("SELECT json_extract('{\"a\":1}', '$.a')")
 
     def _get_json(self, path: str) -> dict:
         with urllib.request.urlopen(self.base + path, timeout=60) as r:
@@ -358,37 +397,50 @@ class TabletSource:
             return json.load(r)
 
     def ensure_column(self) -> None:
+        self._connect()
         cols = [row[1] for row in self.query("PRAGMA table_info(songs)")["rows"]]
         if "word_timings" not in cols:
             self._check(self.query("ALTER TABLE songs ADD COLUMN word_timings TEXT"))
 
     def songs(self) -> list[dict]:
-        cols = [row[1] for row in self.query("PRAGMA table_info(songs)")["rows"]]
-        stored = "json_extract(word_timings, '$.lyrics_sha')" if self.json1 and "word_timings" in cols else "NULL"
-        res = self.query(f"SELECT id, title, artist, content, {stored} AS stored_sha FROM songs ORDER BY title COLLATE NOCASE")
-        self._check(res)
-        if res.get("truncated"):
-            sys.exit("Song list was truncated by the server -- too many songs for one query.")
-        songs = [dict(zip(res["columns"], row)) for row in res["rows"]]
-        if not self.json1:
-            # No JSON functions on this device's SQLite: only "already has timings" is knowable,
-            # so edited lyrics won't be noticed (use --force for those).
-            have = {row[0] for row in self.query("SELECT id FROM songs WHERE word_timings IS NOT NULL")["rows"]}
-            for s in songs:
-                s["stored_sha"] = lyrics_sha(s["content"] or "") if s["id"] in have else None
+        self._connect()
+        try:
+            cols = [row[1] for row in self.query("PRAGMA table_info(songs)")["rows"]]
+            if "word_timings" not in cols:
+                extra = "NULL AS stored_sha, NULL AS stored_audio_bytes, 0 AS resync"
+            elif self.json1:
+                extra = (f"json_extract(word_timings, '$.lyrics_sha') AS stored_sha, "
+                         f"json_extract(word_timings, '$.audio_bytes') AS stored_audio_bytes, {RESYNC_SQL} AS resync")
+            else:
+                extra = f"NULL AS stored_sha, NULL AS stored_audio_bytes, {RESYNC_SQL} AS resync"
+            res = self.query(f"SELECT id, title, artist, content, {extra} FROM songs ORDER BY title COLLATE NOCASE")
+            self._check(res)
+            if res.get("truncated"):
+                sys.exit("Song list was truncated by the server -- too many songs for one query.")
+            songs = [dict(zip(res["columns"], row)) for row in res["rows"]]
+            if self.json1 is False and "word_timings" in cols:
+                # No JSON functions on this device's SQLite: only "already has timings" is knowable,
+                # so edited lyrics won't be noticed (use --force, or the app's re-sync button).
+                have = {row[0] for row in self.query("SELECT id FROM songs WHERE word_timings IS NOT NULL")["rows"]}
+                for s in songs:
+                    s["stored_sha"] = lyrics_sha(s["content"] or "") if s["id"] in have else None
+        except OSError as e:
+            raise SourceUnavailable(f"Lost the connection to the app ({e}).")
+        for s in songs:
+            s["audio"] = None
+            for base in audio_bases(s["title"], s["artist"]):
+                if (hit := self.audio_files.get(f"{base}.mp3".lower())) is not None:
+                    s["audio"] = hit
+                    break
         return songs
 
-    def fetch_audio(self, song: dict) -> Path | None:
-        for base in audio_bases(song["title"], song["artist"]):
-            remote = self.audio_paths.get(f"{base}.mp3".lower())
-            if remote is None:
-                continue
-            fd, tmp = tempfile.mkstemp(suffix=".mp3")
-            with os.fdopen(fd, "wb") as out, urllib.request.urlopen(
-                    f"{self.base}/backup/file?path={urllib.parse.quote(remote)}", timeout=300) as r:
-                shutil.copyfileobj(r, out)
-            return Path(tmp)
-        return None
+    def fetch_audio(self, song: dict) -> Path:
+        remote = song["audio"][0]
+        fd, tmp = tempfile.mkstemp(suffix=".mp3")
+        with os.fdopen(fd, "wb") as out, urllib.request.urlopen(
+                f"{self.base}/backup/file?path={urllib.parse.quote(remote)}", timeout=300) as r:
+            shutil.copyfileobj(r, out)
+        return Path(tmp)
 
     def release_audio(self, path: Path) -> None:
         path.unlink(missing_ok=True)
@@ -405,29 +457,61 @@ class TabletSource:
 
 # ---------------------------------------------------------------- main
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    src = parser.add_argument_group("where songs come from (default: the tablet)")
-    src.add_argument("--local", action="store_true", help="use --db/--audio-dir on this PC instead of the tablet")
-    src.add_argument("--db", type=Path, default=Path("songs_device.db"), help="(--local) songs db")
-    src.add_argument("--audio-dir", type=Path, default=Path("audio"), help="(--local) folder of song mp3s")
-    src.add_argument("--port", type=int, default=8080, help="(tablet) Admin server port")
-    which = parser.add_argument_group("which songs (default: every song whose timings are missing or out of date)")
-    which.add_argument("--titles", nargs="+", help="only these titles")
-    which.add_argument("--force", action="store_true", help="redo songs even if their timings are up to date")
-    which.add_argument("--limit", type=int, help="stop after this many songs")
-    parser.add_argument("--dry-run", action="store_true", help="don't save to the db; just write --out-dir JSON and report")
-    parser.add_argument("--out-dir", type=Path, default=Path("alignments"), help="where to write per-song JSON copies")
-    parser.add_argument("--model", default="small", help="faster-whisper model (tiny/base/small/medium/large-v3)")
-    parser.add_argument("--compute-type", default="int8", help="ctranslate2 compute type (int8 is fastest on CPU)")
-    parser.add_argument("--report", action="store_true", help="print the per-line timing report for each song")
-    args = parser.parse_args()
+def out_of_date_reason(song: dict) -> str | None:
+    """Why this song's stored timings need redoing, or None if they're current."""
+    if song["resync"]:
+        return "re-sync requested"
+    if song["stored_sha"] != song["sha"]:
+        return "new" if song["stored_sha"] is None else "lyrics edited"
+    stored_bytes = song.get("stored_audio_bytes")
+    if stored_bytes is not None and int(stored_bytes) != song["audio"][1]:
+        return "audio replaced"
+    return None
 
-    sys.stdout.reconfigure(encoding="utf-8")
-    source = LocalSource(args.db, args.audio_dir) if args.local else TabletSource(args.port)
-    if not args.dry_run:
-        source.ensure_column()
 
+class Aligner:
+    """Loads the Whisper model on first use and keeps it, so --watch only pays that once."""
+
+    def __init__(self, args):
+        self.args = args
+        self.model = None
+
+    def align_song(self, source, song: dict) -> float:
+        if self.model is None:
+            from faster_whisper import WhisperModel
+            print(f"Loading model {self.args.model}...", flush=True)
+            self.model = WhisperModel(self.args.model, device="cpu", compute_type=self.args.compute_type)
+            self.args.out_dir.mkdir(exist_ok=True)
+        audio_file = source.fetch_audio(song)
+        try:
+            lyrics = song["lyrics"]
+            heard, duration = transcribe_words(self.model, audio_file)
+        finally:
+            source.release_audio(audio_file)
+        match = align([norm(w["w"]) for w in lyrics], [norm(h["w"]) for h in heard])
+        drop_outliers(lyrics, match, heard)
+        assign_times(lyrics, heard, match)
+        coverage = sum(w["m"] for w in lyrics) / len(lyrics)
+        result_json = json.dumps({
+            "version": 1,
+            "lyrics_sha": song["sha"],
+            "audio_bytes": song["audio"][1],
+            "model": self.args.model,
+            "duration": round(duration, 2),
+            "coverage": round(coverage, 3),
+            "words": lyrics,
+        }, ensure_ascii=False, separators=(",", ":"))
+        out_name = "".join(c for c in song["title"] if c.isalnum()) or f"song{song['id']}"
+        (self.args.out_dir / f"{out_name}.json").write_text(result_json, encoding="utf-8")
+        if not self.args.dry_run:
+            source.save(song, result_json)
+        return coverage
+
+
+def run_pass(source, aligner: Aligner, args, skip: set, quiet: bool) -> int:
+    """Aligns every song that needs it once. Returns how many it aligned. [skip] holds
+    (song id, lyrics sha, audio bytes) keys that failed before, so --watch doesn't retry the same
+    broken song every poll -- editing its lyrics or audio changes the key and lets it try again."""
     all_songs = source.songs()
     if args.titles:
         wanted = {t.lower() for t in args.titles}
@@ -437,74 +521,116 @@ def main() -> None:
     else:
         songs = all_songs
     todo = []
+    no_lyrics = no_audio = 0
     for s in songs:
         s["lyrics"] = tokenize_lyrics(s["content"] or "")
         s["sha"] = lyrics_sha(s["content"] or "")
-        if s["lyrics"] and (args.force or args.titles or s["stored_sha"] != s["sha"]):
+        if not s["lyrics"]:
+            no_lyrics += 1
+            continue
+        if s["audio"] is None:
+            no_audio += 1
+            continue
+        reason = "forced" if (args.force or args.titles) else out_of_date_reason(s)
+        if reason and (s["id"], s["sha"], s["audio"][1]) not in skip:
+            s["reason"] = reason
             todo.append(s)
-    no_lyrics = sum(1 for s in songs if not s["lyrics"])
-    print(f"{len(all_songs)} songs: {len(todo)} to align, {len(songs) - len(todo) - no_lyrics} already up to date, "
-          f"{no_lyrics} without lyrics", flush=True)
     if args.limit:
         todo = todo[: args.limit]
     if not todo:
-        return
+        if not quiet:
+            print(f"{len(all_songs)} songs: all up to date ({no_lyrics} without lyrics, {no_audio} without audio)",
+                  flush=True)
+        return 0
+    print(f"{time.strftime('%H:%M:%S')}  {len(todo)} song(s) to align "
+          f"({no_lyrics} without lyrics, {no_audio} without audio)", flush=True)
 
-    from faster_whisper import WhisperModel
-    print(f"Loading model {args.model}...", flush=True)
-    model = WhisperModel(args.model, device="cpu", compute_type=args.compute_type)
-    args.out_dir.mkdir(exist_ok=True)
-
-    done = no_audio = failed = 0
+    done = failed = 0
     started = time.time()
     for idx, song in enumerate(todo, 1):
-        label = f"[{idx}/{len(todo)}] {song['title']}"
-        audio_file = None
+        label = f"[{idx}/{len(todo)}] {song['title']} ({song['reason']})"
         try:
-            audio_file = source.fetch_audio(song)
-            if audio_file is None:
-                no_audio += 1
-                print(f"{label}: no audio file, skipping", flush=True)
-                continue
             t0 = time.time()
-            lyrics = song["lyrics"]
-            heard, duration = transcribe_words(model, audio_file)
-            match = align([norm(w["w"]) for w in lyrics], [norm(h["w"]) for h in heard])
-            drop_outliers(lyrics, match, heard)
-            assign_times(lyrics, heard, match)
-            matched = sum(w["m"] for w in lyrics)
-            coverage = matched / len(lyrics)
-            result_json = json.dumps({
-                "version": 1,
-                "lyrics_sha": song["sha"],
-                "model": args.model,
-                "duration": round(duration, 2),
-                "coverage": round(coverage, 3),
-                "words": lyrics,
-            }, ensure_ascii=False, separators=(",", ":"))
-            out_name = "".join(c for c in song["title"] if c.isalnum()) or f"song{song['id']}"
-            (args.out_dir / f"{out_name}.json").write_text(result_json, encoding="utf-8")
-            if not args.dry_run:
-                source.save(song, result_json)
+            coverage = aligner.align_song(source, song)
             done += 1
-            elapsed = time.time() - started
-            eta = elapsed / idx * (len(todo) - idx)
-            print(f"{label}: {coverage:.0%} of {len(lyrics)} words matched, {time.time() - t0:.0f}s "
-                  f"(~{eta / 60:.0f} min left)", flush=True)
+            eta = (time.time() - started) / idx * (len(todo) - idx)
+            print(f"{label}: {coverage:.0%} of {len(song['lyrics'])} words matched, {time.time() - t0:.0f}s"
+                  + (f" (~{eta / 60:.0f} min left)" if idx < len(todo) else ""), flush=True)
             if args.report:
-                print_report(lyrics)
-        except KeyboardInterrupt:
-            print("\nInterrupted -- songs finished so far are saved; rerun to continue.", flush=True)
-            break
+                print_report(song["lyrics"])
+        except (SourceUnavailable, KeyboardInterrupt):
+            raise
         except Exception as e:
             failed += 1
+            skip.add((song["id"], song["sha"], song["audio"][1]))
             print(f"{label}: FAILED ({e})", flush=True)
-        finally:
-            if audio_file is not None:
-                source.release_audio(audio_file)
+    print(f"Done in {(time.time() - started) / 60:.1f} min. Aligned {done}, failed {failed}.", flush=True)
+    return done
 
-    print(f"\nDone in {(time.time() - started) / 60:.1f} min. Aligned {done}, no audio {no_audio}, failed {failed}.",
-          flush=True)
+
+def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8")  # before argparse: --help includes non-ASCII
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    src = parser.add_argument_group("where songs come from (default: the tablet over USB)")
+    src.add_argument("--local", action="store_true", help="use --db/--audio-dir on this PC instead of the tablet")
+    src.add_argument("--db", type=Path, default=Path("songs_device.db"), help="(--local) songs db")
+    src.add_argument("--audio-dir", type=Path, default=Path("audio"), help="(--local) folder of song mp3s")
+    src.add_argument("--port", type=int, default=8080, help="(tablet) Admin server port")
+    src.add_argument("--host", help="(tablet) reach the app over Wi-Fi at this address instead of USB/adb, "
+                                    "e.g. 192.168.1.50")
+    which = parser.add_argument_group("which songs (default: every song that's new, has edited lyrics or "
+                                      "replaced audio, or was marked with the app's re-sync button)")
+    which.add_argument("--titles", nargs="+", help="only these titles")
+    which.add_argument("--force", action="store_true", help="redo songs even if their timings are up to date")
+    which.add_argument("--limit", type=int, help="stop after this many songs")
+    parser.add_argument("--watch", nargs="?", type=int, const=30, metavar="SECONDS",
+                        help="keep running, checking for songs to align every SECONDS (default 30)")
+    parser.add_argument("--dry-run", action="store_true", help="don't save to the db; just write --out-dir JSON and report")
+    parser.add_argument("--out-dir", type=Path, default=Path("alignments"), help="where to write per-song JSON copies")
+    parser.add_argument("--model", default="small", help="faster-whisper model (tiny/base/small/medium/large-v3)")
+    parser.add_argument("--compute-type", default="int8", help="ctranslate2 compute type (int8 is fastest on CPU)")
+    parser.add_argument("--report", action="store_true", help="print the per-line timing report for each song")
+    args = parser.parse_args()
+    if args.watch is not None and (args.titles or args.force or args.dry_run or args.limit):
+        parser.error("--watch can't be combined with --titles, --force, --dry-run or --limit")
+
+    source = LocalSource(args.db, args.audio_dir) if args.local else TabletSource(args.port, args.host)
+    aligner = Aligner(args)
+    skip: set = set()
+
+    if args.watch is None:
+        try:
+            if not args.dry_run:
+                source.ensure_column()
+            run_pass(source, aligner, args, skip, quiet=False)
+        except SourceUnavailable as e:
+            sys.exit(str(e))
+        except KeyboardInterrupt:
+            print("\nInterrupted -- songs finished so far are saved; rerun to continue.", flush=True)
+        return
+
+    print(f"Watching for songs to align every {args.watch}s. Leave this window open; Ctrl+C to stop.", flush=True)
+    first, was_down = True, False
+    while True:
+        try:
+            if first:
+                source.ensure_column()
+            run_pass(source, aligner, args, skip, quiet=not first)
+            if was_down:
+                print(f"{time.strftime('%H:%M:%S')}  Connected again.", flush=True)
+            first, was_down = False, False
+            time.sleep(args.watch)
+        except SourceUnavailable as e:
+            if not was_down:
+                print(f"{time.strftime('%H:%M:%S')}  {e} Will keep trying...", flush=True)
+            was_down = True
+            try:
+                time.sleep(args.watch)
+            except KeyboardInterrupt:
+                break
+        except KeyboardInterrupt:
+            break
+    print("\nStopped watching.", flush=True)
 
 
 if __name__ == "__main__":

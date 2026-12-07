@@ -64,6 +64,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -149,12 +155,12 @@ import com.songerizer.data.model.transposeChord
 import com.songerizer.data.model.transposeContent
 import com.songerizer.data.model.transposeLabel
 import com.songerizer.data.remote.ClaudeClient
-import com.songerizer.data.remote.GeminiClient
 import com.songerizer.data.remote.YouTubeSearchResult
 import com.songerizer.data.remote.downloadYouTubeAudio
 import com.songerizer.data.remote.searchYouTube
 import com.songerizer.data.repository.DynamicPlaylists
 import com.songerizer.data.repository.EinsteinRepository
+import com.songerizer.lyricsync.LyricSyncJobs
 import com.songerizer.data.repository.PlaylistRepository
 import com.songerizer.data.repository.SavedFrequencyRepository
 import com.songerizer.data.repository.SongFilter
@@ -193,6 +199,8 @@ class MainActivity : ComponentActivity() {
         AppSettings.init(applicationContext)
         val localDatabase = LocalDatabase(this)
         val songRepository = SongRepository(localDatabase)
+        LyricSyncJobs.init(applicationContext, songRepository)
+        LyricSyncJobs.nudge() // catch audio pushed over adb, lyrics edited elsewhere, etc.
         val statsRepository = StatsRepository(localDatabase)
         val einsteinRepository = EinsteinRepository(localDatabase)
         val playlistRepository = PlaylistRepository(localDatabase)
@@ -606,10 +614,13 @@ private fun AdminScreen(
     var showSettings by remember { mutableStateOf(false) }
     var displayNameField by remember { mutableStateOf(AppSettings.displayName) }
     var anthropicKeyField by remember { mutableStateOf("") }
-    var geminiKeyField by remember { mutableStateOf("") }
     var settingsMessage by remember { mutableStateOf<String?>(null) }
 
     var showEnrichment by remember { mutableStateOf(false) }
+    var showLyricSync by remember { mutableStateOf(false) }
+    val lyricSyncStatus by LyricSyncJobs.status.collectAsState()
+    var lyricSyncQueuedMessage by remember { mutableStateOf<String?>(null) }
+    val lyricSyncScope = rememberCoroutineScope()
     // The technical/tempo/descriptive-tag/word-density passes themselves live in
     // com.songerizer.admin.MetadataEnrichment; EnrichmentJobs runs them as background jobs owned
     // by the process (not this Composable), shared with the HTTP server's
@@ -805,24 +816,13 @@ private fun AdminScreen(
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp)
             )
-            OutlinedTextField(
-                value = geminiKeyField,
-                onValueChange = { geminiKeyField = it },
-                label = { Text("Gemini API key override (blank = keep current)") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-            )
             Button(onClick = {
                 if (anthropicKeyField.isNotBlank()) AppSettings.anthropicApiKeyOverride = anthropicKeyField.trim()
-                if (geminiKeyField.isNotBlank()) AppSettings.geminiApiKeyOverride = geminiKeyField.trim()
                 anthropicKeyField = ""
-                geminiKeyField = ""
-                settingsMessage = "Key(s) saved."
-            }) { Text("Save keys") }
+                settingsMessage = "Key saved."
+            }) { Text("Save key") }
             Text(
-                text = "Anthropic: " + (if (AppSettings.anthropicApiKeyOverride != null) "custom" else "build default") +
-                    "  ·  Gemini: " + (if (AppSettings.geminiApiKeyOverride != null) "custom" else "build default"),
+                text = "Anthropic: " + (if (AppSettings.anthropicApiKeyOverride != null) "custom" else "build default"),
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 4.dp)
             )
@@ -915,6 +915,54 @@ private fun AdminScreen(
                 status = enrichmentStatuses["descriptive-tags"] ?: EnrichmentStatus(),
                 onStart = { EnrichmentJobs.start("descriptive-tags") { onProgress, shouldStop -> MetadataEnrichment.runDescriptiveTags(songRepository, onProgress, shouldStop) } }
             )
+        }
+
+        Text(
+            text = if (showLyricSync) "▾ Lyric sync" else "▸ Lyric sync",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFF64B5F6),
+            modifier = Modifier
+                .clickable { showLyricSync = !showLyricSync }
+                .padding(vertical = 6.dp)
+        )
+        if (showLyricSync) {
+            Text(
+                text = if (!LyricSyncJobs.isSupported) {
+                    "On-device lyric sync isn't built into this copy of the app (it needs a 64-bit " +
+                        "device and a build with whisper.cpp). Use align_lyrics.py on the PC instead."
+                } else {
+                    "Works out when each lyric word is sung, for the karaoke highlight and scrolling, " +
+                        "by listening to each song's mp3 on this device. Roughly a minute or two per " +
+                        "song, so a whole library takes hours -- keep the app open meanwhile. Songs " +
+                        "already synced re-sync by themselves when their lyrics or mp3 change; this " +
+                        "button also does the ones never synced. The first run downloads the speech " +
+                        "model (~${com.songerizer.lyricsync.WhisperModel.APPROX_MB} MB)."
+                },
+                fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            if (LyricSyncJobs.isSupported) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(bottom = 4.dp)
+                ) {
+                    Button(
+                        onClick = { lyricSyncScope.launch { lyricSyncQueuedMessage = "Queued ${LyricSyncJobs.requestAllOutOfDate()} song(s)." } },
+                        enabled = !lyricSyncStatus.running
+                    ) { Text("Sync all out-of-date songs") }
+                    if (lyricSyncStatus.running) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        TextButton(onClick = { LyricSyncJobs.cancel() }) { Text("Cancel") }
+                    }
+                }
+                val text = if (lyricSyncStatus.running) {
+                    "\"${lyricSyncStatus.songTitle ?: "…"}\": ${lyricSyncStatus.step ?: "starting"}" +
+                        (if (lyricSyncStatus.queued > 0) " -- ${lyricSyncStatus.queued} more queued" else "")
+                } else lyricSyncStatus.message ?: lyricSyncQueuedMessage
+                text?.let { Text(text = it, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp)) }
+            }
         }
 
         BottomActionBar(
@@ -4034,21 +4082,21 @@ private fun RockyokieScreen(
     var capo by remember(youTubeResult) { mutableStateOf("") }
     var content by remember(youTubeResult) { mutableStateOf("") }
     var isSaving by remember { mutableStateOf(false) }
-    var isAskingGemini by remember { mutableStateOf(false) }
+    var isAskingClaude by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
-    fun fetchLyricsFromGemini() {
+    fun fetchLyricsFromClaude() {
         if (title.isBlank()) {
             statusMessage = "Enter a title first."
             return
         }
-        isAskingGemini = true
+        isAskingClaude = true
         statusMessage = null
         scope.launch {
-            fetchLyricsAndChordsFromGemini(title, artist)
+            fetchLyricsAndChordsFromClaude(title, artist, content)
                 .onSuccess { content = it }
-                .onFailure { statusMessage = "Gemini request failed: ${it.message}" }
-            isAskingGemini = false
+                .onFailure { statusMessage = "Claude request failed: ${it.message}" }
+            isAskingClaude = false
         }
     }
 
@@ -4102,10 +4150,10 @@ private fun RockyokieScreen(
             add(
                 IconAction(
                     glyph = "✨",
-                    description = "Ask Gemini for lyrics & chords",
-                    enabled = !isAskingGemini,
-                    isLoading = isAskingGemini
-                ) { fetchLyricsFromGemini() }
+                    description = if (content.isBlank()) "Ask Claude for lyrics & chords" else "Ask Claude to add/fix chords on these lyrics",
+                    enabled = !isAskingClaude,
+                    isLoading = isAskingClaude
+                ) { fetchLyricsFromClaude() }
             )
             add(
                 IconAction(
@@ -4221,23 +4269,32 @@ private fun DylanScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showChordProgressions by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
-    var isAskingGemini by remember { mutableStateOf(false) }
+    var isAskingClaude by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var isDeleting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // Lyric-to-audio sync status line: refreshed after each save (edited lyrics make the old
+    // timings stale) and live while LyricSyncJobs works on this song.
+    var lyricSyncText by remember { mutableStateOf<String?>(null) }
+    var lyricSyncRefresh by remember { mutableStateOf(0) }
+    val lyricSyncJob by LyricSyncJobs.status.collectAsState()
+    val syncingThisSong = lyricSyncJob.running && lyricSyncJob.songId == savedSong?.id
+    LaunchedEffect(savedSong?.id, lyricSyncRefresh, lyricSyncJob) {
+        lyricSyncText = savedSong?.let { LyricSyncJobs.describe(it.id, it.title, it.artist) }
+    }
 
-    fun fetchLyricsFromGemini() {
+    fun fetchLyricsFromClaude() {
         if (title.isBlank()) {
             statusMessage = "Enter a title first."
             return
         }
-        isAskingGemini = true
+        isAskingClaude = true
         statusMessage = null
         scope.launch {
-            fetchLyricsAndChordsFromGemini(title, artist)
+            fetchLyricsAndChordsFromClaude(title, artist, content)
                 .onSuccess { content = it }
-                .onFailure { statusMessage = "Gemini request failed: ${it.message}" }
-            isAskingGemini = false
+                .onFailure { statusMessage = "Claude request failed: ${it.message}" }
+            isAskingClaude = false
         }
     }
 
@@ -4332,6 +4389,9 @@ private fun DylanScreen(
         statusMessage?.let {
             Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
         }
+        lyricSyncText?.let {
+            Text(text = it, fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(bottom = 8.dp))
+        }
 
         val actions = buildList {
             if (originalTitle != null) {
@@ -4344,11 +4404,29 @@ private fun DylanScreen(
             add(
                 IconAction(
                     glyph = "✨",
-                    description = "Ask Gemini for lyrics & chords",
-                    enabled = !isAskingGemini,
-                    isLoading = isAskingGemini
-                ) { fetchLyricsFromGemini() }
+                    description = if (content.isBlank()) "Ask Claude for lyrics & chords" else "Ask Claude to add/fix chords on these lyrics",
+                    enabled = !isAskingClaude,
+                    isLoading = isAskingClaude
+                ) { fetchLyricsFromClaude() }
             )
+            savedSong?.id?.let { songId ->
+                add(
+                    IconAction(
+                        glyph = "⏱",
+                        description = "Sync lyrics to audio (after changing the lyrics or mp3, or if the highlight drifts)",
+                        enabled = !syncingThisSong,
+                        isLoading = syncingThisSong
+                    ) {
+                        scope.launch {
+                            // The flag lets align_lyrics.py on the PC pick it up too, where on-device
+                            // sync isn't available (32-bit devices, builds without whisper.cpp).
+                            songRepository.requestLyricResync(songId)
+                            if (LyricSyncJobs.isSupported) LyricSyncJobs.request(songId)
+                            lyricSyncRefresh++
+                        }
+                    }
+                )
+            }
             add(
                 IconAction(
                     glyph = "🎼",
@@ -4387,6 +4465,7 @@ private fun DylanScreen(
                             } else {
                                 savedSong = savedSong?.copy(title = title, artist = artist, capo = capo, content = content, rank = rank)
                             }
+                            lyricSyncRefresh++
                             statusMessage = if (fileRenameFailures.isEmpty()) {
                                 "Saved."
                             } else {
@@ -4486,7 +4565,7 @@ private suspend fun saveSongWithEmbedding(
 
 /**
  * In-place edit form used by The Gig and Songbook: the same fields as Write A Song's edit mode,
- * minus its extras (delete, Gemini, chord progressions), for fixing a title, chord or line
+ * minus its extras (delete, Ask Claude, chord progressions), for fixing a title, chord or line
  * without leaving the song. [onDone] gets the updated song on save, or null on cancel.
  * [onOpenFullEditor], when given, adds a button that jumps to Write A Song for those extras
  * (unsaved changes here are dropped).
@@ -4606,30 +4685,39 @@ private fun SongQuickEditor(
     }
 }
 
-internal suspend fun fetchLyricsAndChordsFromClaude(title: String, artist: String): Result<String> {
-    val prompt = buildString {
-        append("Give me the full lyrics and guitar chords for the song \"")
-        append(title)
-        append("\"")
+/**
+ * Asks Claude for a song's chords. With [existingContent] (lyrics already typed or pasted into the
+ * editor) Claude only adds or corrects the bracketed chords and keeps those lyrics as written;
+ * with nothing there it's asked for lyrics and chords together.
+ */
+internal suspend fun fetchLyricsAndChordsFromClaude(
+    title: String,
+    artist: String,
+    existingContent: String = ""
+): Result<String> {
+    val song = buildString {
+        append("\"").append(title).append("\"")
         if (artist.isNotBlank()) append(" by $artist")
-        append(". Put each chord in square brackets immediately before the lyric syllable it's ")
-        append("played on, e.g. \"[G]Well it's a [D]long way from...\". Reply with only the ")
-        append("lyrics and chords -- no commentary, headers, or explanation.")
+    }
+    val prompt = if (existingContent.isNotBlank()) {
+        buildString {
+            append("Below are the lyrics for the song $song. Add guitar chords to them, or correct ")
+            append("the chords if some are already there. Put each chord in square brackets ")
+            append("immediately before the lyric syllable it's played on, e.g. ")
+            append("\"[G]Well it's a [D]long way from...\". Keep every lyric line and word exactly as ")
+            append("given -- only add or fix the bracketed chords. Reply with only the lyrics and ")
+            append("chords -- no commentary, headers, or explanation.\n\n")
+            append(existingContent.trim())
+        }
+    } else {
+        buildString {
+            append("Give me the full lyrics and guitar chords for the song $song. ")
+            append("Put each chord in square brackets immediately before the lyric syllable it's ")
+            append("played on, e.g. \"[G]Well it's a [D]long way from...\". Reply with only the ")
+            append("lyrics and chords -- no commentary, headers, or explanation.")
+        }
     }
     return ClaudeClient.generateContent(prompt).map { it.trim() }
-}
-
-internal suspend fun fetchLyricsAndChordsFromGemini(title: String, artist: String): Result<String> {
-    val prompt = buildString {
-        append("Give me the full lyrics and guitar chords for the song \"")
-        append(title)
-        append("\"")
-        if (artist.isNotBlank()) append(" by $artist")
-        append(". Put each chord in square brackets immediately before the lyric syllable it's ")
-        append("played on, e.g. \"[G]Well it's a [D]long way from...\". Reply with only the ")
-        append("lyrics and chords -- no commentary, headers, or explanation.")
-    }
-    return GeminiClient.generateContent(prompt).map { it.trim() }
 }
 
 private data class IconAction(
@@ -4648,13 +4736,15 @@ private fun IconActionButton(
     sizeModifier: Modifier = Modifier.size(width = 52.dp, height = 44.dp)
 ) {
     val contentColor = if (action.containerColor != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+    LongPressHint(action.description, modifier = sizeModifier) {
     Surface(
         onClick = action.onClick,
         enabled = action.enabled && !action.isLoading,
         shape = RoundedCornerShape(8.dp),
         tonalElevation = 2.dp,
         color = action.containerColor ?: MaterialTheme.colorScheme.surfaceVariant,
-        modifier = sizeModifier
+        modifier = Modifier
+            .fillMaxSize()
             .alpha(if (action.enabled) 1f else 0.4f)
             .semantics { contentDescription = if (action.isLoading) "${action.description} (working)" else action.description }
     ) {
@@ -4675,6 +4765,64 @@ private fun IconActionButton(
             }
         }
     }
+    }
+}
+
+/**
+ * Long-pressing [content] shows [label] in a small tooltip above it -- the phone's stand-in for
+ * hover text, so an icon-only button can always say what it does. A normal tap still goes to the
+ * button; the tooltip handles only the long press, so it works on disabled buttons too.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LongPressHint(label: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text(label) } },
+        state = rememberTooltipState(),
+        modifier = modifier,
+        content = content
+    )
+}
+
+/**
+ * The "?" button's legend: every icon in the row it was opened from, with what it does. Built
+ * from the buttons' own descriptions, so it always matches what's on screen.
+ */
+@Composable
+private fun ButtonHelpDialog(items: List<Pair<String, String>>, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Got it") } },
+        title = { Text("What these buttons do") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                items.forEach { (glyph, description) ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 48.dp, height = 36.dp)
+                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(6.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(glyph, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(description, fontSize = 15.sp)
+                    }
+                }
+                Text(
+                    text = "Tip: long-press any button to see its name.",
+                    fontSize = 12.sp,
+                    color = Color.Gray,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+            }
+        }
+    )
 }
 
 /**
@@ -4698,6 +4846,13 @@ private fun BottomActionBar(
     // Optional non-button item after the actions (e.g. Karaoke's current-chord box).
     trailing: (@Composable () -> Unit)? = null
 ) {
+    var showHelp by remember { mutableStateOf(false) }
+    if (showHelp) {
+        ButtonHelpDialog(actions.map { it.glyph to it.description }) { showHelp = false }
+    }
+    // Every row with icons gets a "?" at the end that lists them -- there's no hover on a phone.
+    val helpAction = IconAction(glyph = "?", description = "What do these buttons do?") { showHelp = true }
+    val actions = if (actions.isEmpty()) actions else actions + helpAction
     if (singleLine) {
         Row(
             modifier = modifier.fillMaxWidth(),
@@ -4838,6 +4993,7 @@ fun SongListScreen(
             }
         }
 
+        var showSortHelp by remember { mutableStateOf(false) }
         val actions = listOf(
             SongListAction(if (isSearching) "…" else "🔍", "Search") {
                 if (!isSearching && searchPrompt.isNotBlank()) runSemanticSearch()
@@ -4876,6 +5032,10 @@ fun SongListScreen(
                 Text("Back")
             }
             actions.forEach { action -> SongListIconButton(action) }
+            SongListIconButton(SongListAction("?", "What do these buttons do?") { showSortHelp = true })
+        }
+        if (showSortHelp) {
+            ButtonHelpDialog(actions.map { it.glyph to it.description }) { showSortHelp = false }
         }
     }
 }
@@ -4884,12 +5044,13 @@ private data class SongListAction(val glyph: String, val description: String, va
 
 @Composable
 private fun SongListIconButton(action: SongListAction) {
+    LongPressHint(action.description, modifier = Modifier.size(width = 52.dp, height = 44.dp)) {
     Surface(
         onClick = action.onClick,
         shape = RoundedCornerShape(8.dp),
         tonalElevation = 2.dp,
         modifier = Modifier
-            .size(width = 52.dp, height = 44.dp)
+            .fillMaxSize()
             .semantics { contentDescription = action.description }
     ) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -4900,6 +5061,7 @@ private fun SongListIconButton(action: SongListAction) {
                 textAlign = TextAlign.Center
             )
         }
+    }
     }
 }
 

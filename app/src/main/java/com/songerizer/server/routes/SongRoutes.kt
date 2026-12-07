@@ -1,5 +1,6 @@
 package com.songerizer.server.routes
 
+import com.songerizer.lyricsync.LyricSyncJobs
 import android.content.Context
 import com.songerizer.admin.EnrichmentJobs
 import com.songerizer.data.local.findAudioFile
@@ -125,6 +126,23 @@ class SongRoutes(
     /** The song's lyric word timings from align_lyrics.py, or {} if it has none (or they're stale). */
     fun wordTimings(id: Int): JSONObject = runBlocking {
         songRepository.getWordTimings(id)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
+    }
+
+    /** Lyric-to-audio sync status for the web song editor: {syncing, description}. */
+    fun lyricSync(id: Int): JSONObject = runBlocking {
+        val song = songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
+        val job = LyricSyncJobs.status.value
+        JSONObject()
+            .put("syncing", job.running && job.songId == id)
+            .put("description", LyricSyncJobs.describe(id, song.title, song.artist))
+    }
+
+    /** The web editor's "Sync lyrics to audio" button -- same as the native ⏱ (see LyricSyncJobs). */
+    fun requestLyricResync(id: Int): JSONObject = runBlocking {
+        songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
+        songRepository.requestLyricResync(id)
+        if (LyricSyncJobs.isSupported) LyricSyncJobs.request(id)
+        lyricSync(id).put("ok", true)
     }
 
     fun markLastViewed(id: Int): JSONObject = runBlocking {

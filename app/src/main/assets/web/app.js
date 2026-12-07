@@ -238,3 +238,95 @@ function armAutoScroll(el) {
     label.textContent = "Shared";
   }
 })();
+
+// ---------------------------------------------------------------- button help
+// Phones have no hover, so title="..." text never shows there. Two stand-ins, on every page:
+//  - long-press any button that has a title to see it in a small popup;
+//  - a "?" in the top corner (only on pages with icon-only buttons) lists those icons and what
+//    each does, built from the same titles -- so give every icon-only button a title.
+(function buttonHelp() {
+  function isIconOnly(btn) {
+    return btn.title && !/[A-Za-z]{3}/.test(btn.textContent || "");
+  }
+
+  let toastEl = null, toastTimer = null;
+  function showHint(text, anchor) {
+    if (!toastEl) {
+      toastEl = document.createElement("div");
+      toastEl.style.cssText = "position:fixed;z-index:10000;max-width:80vw;padding:8px 12px;border-radius:8px;" +
+        "background:#222;color:#fff;font-size:15px;box-shadow:0 2px 10px rgba(0,0,0,.4);pointer-events:none";
+      document.body.appendChild(toastEl);
+    }
+    toastEl.textContent = text;
+    toastEl.style.display = "block";
+    const r = anchor.getBoundingClientRect();
+    const left = Math.max(8, Math.min(window.innerWidth - toastEl.offsetWidth - 8, r.left + r.width / 2 - toastEl.offsetWidth / 2));
+    const top = r.top - toastEl.offsetHeight - 8;
+    toastEl.style.left = left + "px";
+    toastEl.style.top = (top < 8 ? r.bottom + 8 : top) + "px";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.style.display = "none"; }, 2500);
+  }
+
+  // Long-press: show the title instead of clicking.
+  let pressTimer = null, pressed = null, suppressClick = false;
+  document.addEventListener("touchstart", (e) => {
+    const btn = e.target.closest && e.target.closest("button[title], a[title]");
+    if (!btn) return;
+    pressed = btn;
+    pressTimer = setTimeout(() => { suppressClick = true; showHint(btn.title, btn); }, 500);
+  }, { passive: true });
+  const cancelPress = () => { clearTimeout(pressTimer); pressed = null; };
+  document.addEventListener("touchend", cancelPress, { passive: true });
+  document.addEventListener("touchmove", cancelPress, { passive: true });
+  document.addEventListener("click", (e) => {
+    if (suppressClick) { suppressClick = false; e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  document.addEventListener("contextmenu", (e) => {
+    if (e.target.closest && e.target.closest("button[title]")) e.preventDefault(); // no long-press menu
+  });
+
+  function openLegend() {
+    const seen = new Set();
+    const rows = [];
+    document.querySelectorAll("button[title]").forEach((b) => {
+      if (!isIconOnly(b) || !b.offsetParent || b.id === "buttonHelpBtn") return;
+      const key = b.textContent.trim() + "|" + b.title;
+      if (seen.has(key)) return;
+      seen.add(key);
+      rows.push(`<div style="display:flex;align-items:center;gap:12px;margin:6px 0">
+        <span style="min-width:44px;text-align:center;padding:6px;border-radius:6px;background:rgba(127,127,127,.25)">${escapeHtml(b.textContent.trim())}</span>
+        <span>${escapeHtml(b.title)}</span></div>`);
+    });
+    const overlay = document.createElement("div");
+    overlay.style.cssText = "position:fixed;inset:0;z-index:10001;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center";
+    overlay.innerHTML = `<div style="background:var(--panel,#fff);color:var(--text,#000);max-width:90vw;max-height:80vh;overflow:auto;padding:16px 20px;border-radius:12px">
+      <h2 style="margin:0 0 8px;font-size:18px;text-transform:none;letter-spacing:0">What these buttons do</h2>
+      ${rows.join("") || "<p>No icon buttons on this page.</p>"}
+      <p class="sub" style="margin:10px 0 0;font-size:12px">Tip: long-press (or hover over) any button to see its name.</p>
+      <div style="text-align:right;margin-top:10px"><button id="buttonHelpClose">Got it</button></div></div>`;
+    overlay.onclick = (e) => { if (e.target === overlay || e.target.id === "buttonHelpClose") overlay.remove(); };
+    document.body.appendChild(overlay);
+  }
+
+  function addHelpButton() {
+    if (document.getElementById("buttonHelpBtn")) return;
+    const hasIcons = [...document.querySelectorAll("button[title]")].some((b) => isIconOnly(b) && b.offsetParent);
+    if (!hasIcons) return;
+    const btn = document.createElement("button");
+    btn.id = "buttonHelpBtn";
+    btn.className = "secondary";
+    btn.textContent = "?";
+    btn.title = "What do these buttons do?";
+    btn.style.cssText = "position:fixed;top:8px;right:8px;z-index:9999;width:34px;height:34px;padding:0;border-radius:50%;opacity:.85";
+    btn.onclick = openLegend;
+    document.body.appendChild(btn);
+  }
+  // Pages build their buttons after loading data, so look again whenever the page changes.
+  const start = () => {
+    addHelpButton();
+    new MutationObserver(() => addHelpButton()).observe(document.body, { childList: true, subtree: true });
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  else start();
+})();
