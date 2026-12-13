@@ -9,6 +9,7 @@ import com.songerizer.data.local.renameSongFiles
 import com.songerizer.data.repository.EinsteinRepository
 import com.songerizer.data.repository.SongFilter
 import com.songerizer.data.repository.SongRepository
+import com.songerizer.data.repository.textSearch
 import com.songerizer.ml.MiniLmEmbedder
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -59,12 +60,7 @@ class SongRoutes(
         // Free-text filter, done in-memory rather than via songs_fts -- the library is small
         // (hundreds to low thousands of songs, see EinsteinRepository's own reasoning for the
         // same tradeoff) so this stays fast without a second SQL path to maintain.
-        val q = query["q"]?.trim()?.lowercase()
-        if (!q.isNullOrEmpty()) {
-            songs = songs.filter {
-                it.title.lowercase().contains(q) || it.artist.lowercase().contains(q) || it.content.lowercase().contains(q)
-            }
-        }
+        query["q"]?.let { songs = textSearch(songs, it) }
         JSONObject().put("songs", JSONArray(songs.map { it.toJson() }))
     }
 

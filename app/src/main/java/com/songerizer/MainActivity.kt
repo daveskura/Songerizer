@@ -168,6 +168,7 @@ import com.songerizer.data.repository.SavedFrequencyRepository
 import com.songerizer.data.repository.SongFilter
 import com.songerizer.data.repository.SongMatch
 import com.songerizer.data.repository.SongRepository
+import com.songerizer.data.repository.textSearch
 import com.songerizer.data.repository.StatsRepository
 import com.songerizer.ml.MiniLmEmbedder
 import com.songerizer.playback.CarAudioService
@@ -4952,8 +4953,12 @@ fun SongListScreen(
         searchStatusMessage = null
         scope.launch {
             try {
+                // Words typed match first (title, then artist, then lyrics), same as the
+                // website's search; songs that only match by meaning follow.
+                val textHits = textSearch(songRepository.getAllSongs("title COLLATE NOCASE"), searchPrompt)
                 val embedding = withContext(Dispatchers.Default) { miniLmEmbedder().embed(searchPrompt) }
-                songs = einsteinRepository.search(embedding).map { it.song }
+                val textIds = textHits.map { it.id }.toSet()
+                songs = textHits + einsteinRepository.search(embedding).map { it.song }.filter { it.id !in textIds }
                 if (songs.isEmpty()) searchStatusMessage = "No matches found."
             } catch (e: Exception) {
                 searchStatusMessage = "Search failed: ${e.message}"
