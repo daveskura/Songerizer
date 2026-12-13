@@ -72,6 +72,48 @@ function renderChordLine(line) {
   `).join("")}</span>`;
 }
 
+// ---- Word timings from align_lyrics.py (GET /api/songs/{id}/word-timings) ----
+// Shared by karaoke.html and recording-studio.html; mirrors MainActivity.kt's contentLineSpans /
+// karaokeTimedY.
+const MIN_COVERAGE = 0.4; // below this share of words heard in the audio, timings are too guessy
+const GLIDE_S = 0.5;      // how long the lyrics take to glide from one sung line to the next
+
+// When each content line (index = line of song.content, one element per line in
+// renderChordedLyrics) is sung: [{line, start, end}] in lyric order, or null if unusable.
+function contentLineSpans(json) {
+  if (!json || !Array.isArray(json.words) || !(json.coverage >= MIN_COVERAGE)) return null;
+  const spans = [];
+  let lastStart = 0;
+  for (const w of json.words) {
+    if (w.t == null || !(w.line >= 0)) continue;
+    const te = Math.max(w.t, w.te ?? w.t);
+    const span = spans.find((s) => s.line === w.line);
+    if (span) { span.end = Math.max(span.end, te); continue; }
+    // Line starts never go backwards, so gliding between lines always moves forward in time.
+    const start = Math.max(w.t, lastStart);
+    spans.push({ line: w.line, start, end: Math.max(te, start) });
+    lastStart = start;
+  }
+  return spans.length ? spans : null;
+}
+
+// Where (y, from lineTop) the reading line should be at time, given [{line, start, end}] spans:
+// on the line being sung, holding there while it's sung, then gliding to the next line over the
+// last GLIDE_S before it starts. Before the first sung line it waits on that line; after the
+// last, it stays put.
+function timedY(spans, time, lineTop) {
+  let i = -1;
+  spans.forEach((s, k) => { if (s.start <= time) i = k; });
+  if (i < 0) return lineTop(spans[0].line);
+  const cur = spans[i], next = spans[i + 1];
+  if (!next) return lineTop(cur.line);
+  const glideStart = Math.max(next.start - GLIDE_S, cur.start);
+  if (time <= glideStart || next.start <= glideStart) return lineTop(cur.line);
+  const f = Math.min(1, Math.max(0, (time - glideStart) / (next.start - glideStart)));
+  const eased = f * f * (3 - 2 * f);
+  return lineTop(cur.line) + (lineTop(next.line) - lineTop(cur.line)) * eased;
+}
+
 function renderChordedLyrics(content) {
   return (content || "").split("\n").map((rawLine) => {
     if (/\[[^\]]+]/.test(rawLine)) return renderChordLine(rawLine);
@@ -140,8 +182,9 @@ function wireTransposeControls(root, song) {
 }
 
 // Song-view auto-scroll shared by shared.html and gig.html: touch the lyrics, wait 20s, then the
-// window scrolls ~12px/sec (same as the Android app's SongPerformanceView). Status text goes to
-// the page's #scrollStatus pill; each page wires its own pointerdown -> armAutoScroll().
+// window -- or the scrolling element passed to armAutoScroll(), as gig.html does -- scrolls
+// ~12px/sec (same as the Android app's SongPerformanceView). Status text goes to the page's
+// #scrollStatus pill; each page wires its own pointerdown -> armAutoScroll().
 const AUTO_SCROLL_COUNTDOWN_SECONDS = 20;
 const AUTO_SCROLL_PX_PER_SEC = 12;
 const AUTO_SCROLL_TICK_MS = 50;
@@ -161,7 +204,7 @@ function stopAutoScroll() {
   setScrollStatus("");
 }
 
-function armAutoScroll() {
+function armAutoScroll(el) {
   clearInterval(scrollTimer);
   let secondsLeft = AUTO_SCROLL_COUNTDOWN_SECONDS;
   setScrollStatus(`Auto-scroll starting in ${secondsLeft}…`);
@@ -173,12 +216,12 @@ function armAutoScroll() {
     const pxPerTick = AUTO_SCROLL_PX_PER_SEC * (AUTO_SCROLL_TICK_MS / 1000);
     scrollRemainder = 0;
     scrollTimer = setInterval(() => {
-      const maxY = document.documentElement.scrollHeight - window.innerHeight;
-      if (window.scrollY >= maxY - 1) { stopAutoScroll(); return; }
+      const maxY = el ? el.scrollHeight - el.clientHeight : document.documentElement.scrollHeight - window.innerHeight;
+      if ((el ? el.scrollTop : window.scrollY) >= maxY - 1) { stopAutoScroll(); return; }
       // scrollBy drops fractional pixels on some browsers, so accumulate whole pixels.
       scrollRemainder += pxPerTick;
       const whole = Math.floor(scrollRemainder);
-      if (whole >= 1) { window.scrollBy(0, whole); scrollRemainder -= whole; }
+      if (whole >= 1) { (el || window).scrollBy(0, whole); scrollRemainder -= whole; }
     }, AUTO_SCROLL_TICK_MS);
   }, 1000);
 }
@@ -194,4 +237,96 @@ function armAutoScroll() {
   } catch (e) {
     label.textContent = "Shared";
   }
+})();
+
+// ---------------------------------------------------------------- button help
+// Phones have no hover, so title="..." text never shows there. Two stand-ins, on every page:
+//  - long-press any button that has a title to see it in a small popup;
+//  - a "?" in the top corner (only on pages with icon-only buttons) lists those icons and what
+//    each does, built from the same titles -- so give every icon-only button a title.
+(function buttonHelp() {
+  function isIconOnly(btn) {
+    return btn.title && !/[A-Za-z]{3}/.test(btn.textContent || "");
+  }
+
+  let toastEl = null, toastTimer = null;
+  function showHint(text, anchor) {
+    if (!toastEl) {
+      toastEl = document.createElement("div");
+      toastEl.style.cssText = "position:fixed;z-index:10000;max-width:80vw;padding:8px 12px;border-radius:8px;" +
+        "background:#222;color:#fff;font-size:15px;box-shadow:0 2px 10px rgba(0,0,0,.4);pointer-events:none";
+      document.body.appendChild(toastEl);
+    }
+    toastEl.textContent = text;
+    toastEl.style.display = "block";
+    const r = anchor.getBoundingClientRect();
+    const left = Math.max(8, Math.min(window.innerWidth - toastEl.offsetWidth - 8, r.left + r.width / 2 - toastEl.offsetWidth / 2));
+    const top = r.top - toastEl.offsetHeight - 8;
+    toastEl.style.left = left + "px";
+    toastEl.style.top = (top < 8 ? r.bottom + 8 : top) + "px";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.style.display = "none"; }, 2500);
+  }
+
+  // Long-press: show the title instead of clicking.
+  let pressTimer = null, pressed = null, suppressClick = false;
+  document.addEventListener("touchstart", (e) => {
+    const btn = e.target.closest && e.target.closest("button[title], a[title]");
+    if (!btn) return;
+    pressed = btn;
+    pressTimer = setTimeout(() => { suppressClick = true; showHint(btn.title, btn); }, 500);
+  }, { passive: true });
+  const cancelPress = () => { clearTimeout(pressTimer); pressed = null; };
+  document.addEventListener("touchend", cancelPress, { passive: true });
+  document.addEventListener("touchmove", cancelPress, { passive: true });
+  document.addEventListener("click", (e) => {
+    if (suppressClick) { suppressClick = false; e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  document.addEventListener("contextmenu", (e) => {
+    if (e.target.closest && e.target.closest("button[title]")) e.preventDefault(); // no long-press menu
+  });
+
+  function openLegend() {
+    const seen = new Set();
+    const rows = [];
+    document.querySelectorAll("button[title]").forEach((b) => {
+      if (!isIconOnly(b) || !b.offsetParent || b.id === "buttonHelpBtn") return;
+      const key = b.textContent.trim() + "|" + b.title;
+      if (seen.has(key)) return;
+      seen.add(key);
+      rows.push(`<div style="display:flex;align-items:center;gap:12px;margin:6px 0">
+        <span style="min-width:44px;text-align:center;padding:6px;border-radius:6px;background:rgba(127,127,127,.25)">${escapeHtml(b.textContent.trim())}</span>
+        <span>${escapeHtml(b.title)}</span></div>`);
+    });
+    const overlay = document.createElement("div");
+    overlay.style.cssText = "position:fixed;inset:0;z-index:10001;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center";
+    overlay.innerHTML = `<div style="background:var(--panel,#fff);color:var(--text,#000);max-width:90vw;max-height:80vh;overflow:auto;padding:16px 20px;border-radius:12px">
+      <h2 style="margin:0 0 8px;font-size:18px;text-transform:none;letter-spacing:0">What these buttons do</h2>
+      ${rows.join("") || "<p>No icon buttons on this page.</p>"}
+      <p class="sub" style="margin:10px 0 0;font-size:12px">Tip: long-press (or hover over) any button to see its name.</p>
+      <div style="text-align:right;margin-top:10px"><button id="buttonHelpClose">Got it</button></div></div>`;
+    overlay.onclick = (e) => { if (e.target === overlay || e.target.id === "buttonHelpClose") overlay.remove(); };
+    document.body.appendChild(overlay);
+  }
+
+  function addHelpButton() {
+    if (document.getElementById("buttonHelpBtn")) return;
+    const hasIcons = [...document.querySelectorAll("button[title]")].some((b) => isIconOnly(b) && b.offsetParent);
+    if (!hasIcons) return;
+    const btn = document.createElement("button");
+    btn.id = "buttonHelpBtn";
+    btn.className = "secondary";
+    btn.textContent = "?";
+    btn.title = "What do these buttons do?";
+    btn.style.cssText = "position:fixed;top:8px;right:8px;z-index:9999;width:34px;height:34px;padding:0;border-radius:50%;opacity:.85";
+    btn.onclick = openLegend;
+    document.body.appendChild(btn);
+  }
+  // Pages build their buttons after loading data, so look again whenever the page changes.
+  const start = () => {
+    addHelpButton();
+    new MutationObserver(() => addHelpButton()).observe(document.body, { childList: true, subtree: true });
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  else start();
 })();

@@ -111,8 +111,8 @@ async function loadSaved() {
     <li data-id="${f.id}" data-hz="${f.frequencyHz}">
       <span><span class="title">${formatHz(f.frequencyHz)} Hz</span> <span class="artist">${escapeHtml(f.comment || "")}</span></span>
       <span class="row" style="gap:6px">
-        <button class="secondary" data-play="${f.id}">▶</button>
-        <button class="danger" data-del="${f.id}">✕</button>
+        <button class="secondary" data-play="${f.id}" title="Play this frequency">▶</button>
+        <button class="danger" data-del="${f.id}" title="Delete this frequency">✕</button>
       </span>
     </li>
   `).join("") || "<li class='sub' style='cursor:default'>No saved tones yet.</li>";

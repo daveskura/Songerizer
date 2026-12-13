@@ -47,7 +47,7 @@
     <textarea id="saveContent" placeholder="Lyrics / Chords" style="min-height:220px;width:100%"></textarea>
     <div class="msg err" id="saveMsg" style="margin:8px 0"></div>
     <div class="row">
-      <button id="askGeminiBtn" class="secondary">✨ Ask Gemini for lyrics & chords</button>
+      <button id="getLyricsBtn" class="secondary" title="Fills an empty lyrics box with the song's plain lyrics from LRCLIB. For chords, use 🎸 Find chords in the tablet app.">✨ Get lyrics</button>
       <button id="saveBtn">💾 Save</button>
       <a id="watchLink" href="#" target="_blank" rel="noopener"><button class="danger" type="button">▶ Watch on YouTube</button></a>
     </div>
@@ -119,25 +119,27 @@ $("backToSearchBtn").onclick = () => {
   $("searchSection").style.display = "block";
 };
 
-async function askAiForLyrics(provider, btnId, label) {
+// ✨ Get lyrics: the song's plain lyrics from LRCLIB, into an empty lyrics box.
+async function getLyrics() {
   const title = $("saveTitle").value.trim();
   if (!title) { $("saveMsg").textContent = "Enter a title first."; return; }
-  $(btnId).disabled = true;
+  if ($("saveContent").value.trim()) { $("saveMsg").textContent = "Clear the lyrics box first."; return; }
+  $("getLyricsBtn").disabled = true;
   $("saveMsg").textContent = "";
   try {
-    const result = await fetchJson("/api/" + provider + "/lyrics", {
+    const result = await fetchJson("/api/claude/lyrics", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title, artist: $("saveArtist").value.trim() })
     });
     if (result.ok) $("saveContent").value = result.content;
-    else $("saveMsg").textContent = label + " request failed: " + result.message;
+    else $("saveMsg").textContent = result.message;
   } catch (e) {
-    $("saveMsg").textContent = label + " request failed: " + e.message;
+    $("saveMsg").textContent = "Lyrics lookup failed: " + e.message;
   } finally {
-    $(btnId).disabled = false;
+    $("getLyricsBtn").disabled = false;
   }
 }
-$("askGeminiBtn").onclick = () => askAiForLyrics("gemini", "askGeminiBtn", "Gemini");
+$("getLyricsBtn").onclick = () => getLyrics();
 
 $("saveBtn").onclick = async () => {
   const title = $("saveTitle").value.trim();

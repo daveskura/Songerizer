@@ -44,8 +44,7 @@
     <p class="sub" style="margin:0 0 12px">Used for the &ldquo;Shared From &hellip;&rdquo; page (see the Shared nav link).</p>
     <div class="row" style="margin-bottom:8px">
       <input type="password" id="anthropicKeyInput" placeholder="Anthropic API key (leave blank to keep current)" style="flex:1;min-width:220px">
-      <input type="password" id="geminiKeyInput" placeholder="Gemini API key (leave blank to keep current)" style="flex:1;min-width:220px">
-      <button id="saveKeysBtn" class="secondary">Save keys</button>
+      <button id="saveKeysBtn" class="secondary">Save key</button>
     </div>
     <p class="sub" id="keyStatus" style="margin:0 0 12px">Loading&hellip;</p>
     <div id="settingsMsg" class="msg"></div>
@@ -577,8 +576,7 @@ async function loadSettings() {
     const j = await fetchJson("/api/settings");
     $("displayNameInput").value = j.displayName || "";
     $("keyStatus").textContent =
-      "Anthropic key: " + (j.hasAnthropicKeyOverride ? "custom" : "build default") +
-      " — Gemini key: " + (j.hasGeminiKeyOverride ? "custom" : "build default");
+      "Anthropic key: " + (j.hasAnthropicKeyOverride ? "custom" : "build default");
   } catch (e) {
     $("keyStatus").textContent = "Could not load settings: " + e.message;
   }
@@ -602,14 +600,13 @@ $("saveKeysBtn").onclick = async () => {
   const msg = $("settingsMsg");
   const body = {};
   if ($("anthropicKeyInput").value) body.anthropicApiKey = $("anthropicKeyInput").value.trim();
-  if ($("geminiKeyInput").value) body.geminiApiKey = $("geminiKeyInput").value.trim();
   if (!Object.keys(body).length) { msg.className = "msg err"; msg.textContent = "Enter a key to save."; return; }
   msg.className = "msg"; msg.textContent = "Saving…";
   try {
     await fetchJson("/api/settings", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
     });
-    $("anthropicKeyInput").value = ""; $("geminiKeyInput").value = "";
+    $("anthropicKeyInput").value = "";
     msg.className = "msg ok"; msg.textContent = "Saved.";
     loadSettings();
   } catch (e) {

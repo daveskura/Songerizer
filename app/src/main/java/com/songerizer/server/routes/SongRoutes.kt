@@ -1,5 +1,6 @@
 package com.songerizer.server.routes
 
+import com.songerizer.lyricsync.LyricSyncJobs
 import android.content.Context
 import com.songerizer.admin.EnrichmentJobs
 import com.songerizer.data.local.findAudioFile
@@ -8,6 +9,7 @@ import com.songerizer.data.local.renameSongFiles
 import com.songerizer.data.repository.EinsteinRepository
 import com.songerizer.data.repository.SongFilter
 import com.songerizer.data.repository.SongRepository
+import com.songerizer.data.repository.textSearch
 import com.songerizer.ml.MiniLmEmbedder
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -43,17 +45,22 @@ class SongRoutes(
         } else {
             "title COLLATE NOCASE"
         }
-        var songs = if (filter.isEmpty) songRepository.getAllSongs(sort) else songRepository.getFilteredSongs(filter, sort)
+        // view = one of Songbook's list buttons on the tablet (NEW, ★ 1, ★ ?, ★ 10, A→Z, RCT,
+        // 25), using the same queries so both list songs in the same order.
+        var songs = when (query["view"]) {
+            "new" -> songRepository.getAllSongs("last_viewed")
+            "rank1" -> songRepository.getRankedSongs("1", "title")
+            "unranked" -> songRepository.getRankedSongs("", "`rank`")
+            "rank10" -> songRepository.getRankedSongs("10", "title")
+            "recent" -> songRepository.getAllSongs("last_viewed desc")
+            "last25" -> songRepository.getAllSongs("last_viewed Desc limit 25")
+            else -> if (filter.isEmpty) songRepository.getAllSongs(sort) else songRepository.getFilteredSongs(filter, sort)
+        }
 
         // Free-text filter, done in-memory rather than via songs_fts -- the library is small
         // (hundreds to low thousands of songs, see EinsteinRepository's own reasoning for the
         // same tradeoff) so this stays fast without a second SQL path to maintain.
-        val q = query["q"]?.trim()?.lowercase()
-        if (!q.isNullOrEmpty()) {
-            songs = songs.filter {
-                it.title.lowercase().contains(q) || it.artist.lowercase().contains(q) || it.content.lowercase().contains(q)
-            }
-        }
+        query["q"]?.let { songs = textSearch(songs, it) }
         JSONObject().put("songs", JSONArray(songs.map { it.toJson() }))
     }
 
@@ -120,6 +127,28 @@ class SongRoutes(
         songRepository.deleteSong(id)
         einsteinRepository.deleteEmbedding(id)
         JSONObject().put("ok", true)
+    }
+
+    /** The song's lyric word timings from align_lyrics.py, or {} if it has none (or they're stale). */
+    fun wordTimings(id: Int): JSONObject = runBlocking {
+        songRepository.getWordTimings(id)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
+    }
+
+    /** Lyric-to-audio sync status for the web song editor: {syncing, description}. */
+    fun lyricSync(id: Int): JSONObject = runBlocking {
+        val song = songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
+        val job = LyricSyncJobs.status.value
+        JSONObject()
+            .put("syncing", job.running && job.songId == id)
+            .put("description", LyricSyncJobs.describe(id, song.title, song.artist))
+    }
+
+    /** The web editor's "Sync lyrics to audio" button -- same as the native ⏱ (see LyricSyncJobs). */
+    fun requestLyricResync(id: Int): JSONObject = runBlocking {
+        songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
+        songRepository.requestLyricResync(id)
+        if (LyricSyncJobs.isSupported) LyricSyncJobs.request(id)
+        lyricSync(id).put("ok", true)
     }
 
     fun markLastViewed(id: Int): JSONObject = runBlocking {

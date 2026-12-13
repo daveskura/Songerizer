@@ -14,6 +14,15 @@
   body.performing .wrap > section { background: none; border: 0; box-shadow: none; padding: 0; margin: 0; animation: none; }
   .song-head { position: sticky; top: 0; z-index: 15; background: var(--bg); padding: 4px 0 6px;
     border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+  /* The song view is one full-height column like karaoke.html's: header, the scrolling lyrics box
+     with its reading line, and a footer line above the fixed control bar. */
+  #songView { flex-direction: column; height: calc(100dvh - 64px - 8px); }
+  #songView .song-head { position: static; margin-bottom: 0; }
+  #lyricsWrap { position: relative; flex: 1; min-height: 0; }
+  /* Faint band marking the reading line; JS positions it. */
+  #readingBand { position: absolute; left: 0; right: 0; height: 64px; border-radius: 8px;
+    background: var(--accent); opacity: 0.12; pointer-events: none; }
+  #lyricsBox { position: absolute; inset: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
   .song-head .set-pos { font-size: 12px; color: var(--muted); }
   .song-head h1 { font-size: 22px; line-height: 1.2; margin: 2px 0; }
   .song-head .meta { font-size: 14px; color: var(--muted); }
@@ -21,17 +30,19 @@
     background: var(--accent); color: #fff; font-size: 13px; font-weight: 600;
     padding: 5px 12px; border-radius: 999px; box-shadow: var(--shadow-hover); pointer-events: none; }
   #gigSection .lyrics { background: none; border: 0; border-radius: 0; padding: 0; font-size: 17px; line-height: 1.75;
-    min-height: 60vh; -webkit-tap-highlight-color: transparent; }
+    -webkit-tap-highlight-color: transparent; }
   #gigSection .lyrics .lyric-line { white-space: pre-wrap; }
-  #nextUp { font-size: 13px; color: var(--muted); margin-top: 8px; }
-  #gigMsg { margin-top: 6px; }
+  /* The line being sung while the song plays, colored like Karaoke's sung words. */
+  #gigSection .lyrics > .now .chord-text, #gigSection .lyrics > .lyric-line.now { color: var(--accent); }
+  #songFoot { padding: 6px 0 0; }
+  #nextUp { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #gigMsg { margin-top: 4px; }
   #editView textarea { min-height: 55vh; font-size: 14px; }
   .gig-bar { justify-content: flex-start; flex-wrap: nowrap; overflow-x: auto; padding: 8px 12px; gap: 8px; }
   .gig-bar button { flex-shrink: 0; padding: 8px 14px; }
   body.performing .hero { display: none; }
-  @media (max-width: 700px) {
-    body.performing nav.top { display: none; }
-  }
+  /* Like karaoke.html, hide the nav at every width so the song view can fill exactly one screen. */
+  body.performing nav.top { display: none; }
 </style>
 </head>
 <body>
@@ -88,6 +99,7 @@
   <span id="viewButtons" class="row" style="flex-wrap:nowrap;gap:8px">
     <button id="backBtn" class="secondary">Back</button>
     <button id="prevBtn" class="secondary" title="Previous song">⏮</button>
+    <button id="playBtn" title="Play the song">▶</button>
     <button id="setListBtn" class="secondary" title="Set list">☰</button>
     <button id="nextBtn" class="secondary" title="Next song">⏭</button>
     <button id="editBtn" class="secondary" title="Edit song">✏️</button>
@@ -109,6 +121,8 @@ let setIndex = 0;
 let mode = "song";
 let savedMessage = "";
 let savedMessageIsError = false;
+// Songs that came in via Guitar Backing Tracks (playlist -1) play their "_guitar" track.
+let guitarTrackIds = new Set();
 
 // ---- Playlist picker (same list as DJ Bees) ----
 async function loadPlaylists() {
@@ -146,6 +160,7 @@ async function startGig(playlist) {
   if (songs.length === 0) { $("pickerMsg").textContent = "That playlist has no songs."; return; }
   setName = playlist.name;
   setList = $("shuffle").checked ? shuffleArray(songs.slice()) : songs.slice();
+  guitarTrackIds = playlist.id === -1 ? new Set(setList.map((s) => s.id)) : new Set();
   setIndex = 0;
   document.body.classList.add("performing");
   $("pickerSection").style.display = "none";
@@ -156,6 +171,7 @@ async function startGig(playlist) {
 }
 
 function backToPlaylists() {
+  stopAudio();
   stopAutoScroll();
   releaseWakeLock();
   setList = [];
@@ -192,7 +208,7 @@ function showMode(next) {
   mode = next;
   stopAutoScroll();
   window.scrollTo(0, 0);
-  $("songView").style.display = mode === "song" ? "block" : "none";
+  $("songView").style.display = mode === "song" ? "flex" : "none";
   $("setListView").style.display = mode === "setlist" ? "block" : "none";
   $("editView").style.display = mode === "edit" ? "block" : "none";
   $("viewButtons").style.display = mode === "edit" ? "none" : "flex";
@@ -201,6 +217,7 @@ function showMode(next) {
   $("prevBtn").disabled = setIndex === 0;
   $("nextBtn").disabled = setIndex === setList.length - 1;
   $("editBtn").disabled = mode === "setlist";
+  updatePlayBtn();
   $("shareBtn").disabled = mode === "setlist";
   if (mode === "song") renderSong();
   else if (mode === "setlist") renderSetList();
@@ -223,11 +240,27 @@ function renderSong() {
       <div class="meta">${meta}</div>
       ${transposeControlsHtml()}
     </div>
-    <div class="lyrics">${renderChordedLyrics(song.content)}</div>
-    ${next ? `<div id="nextUp">Next: ${escapeHtml(next.title)}</div>` : ""}
-    ${savedMessage ? `<div class="msg ${savedMessageIsError ? "err" : "ok"}" id="gigMsg">${escapeHtml(savedMessage)}</div>` : ""}
+    <div id="lyricsWrap">
+      <div id="readingBand"></div>
+      <div id="lyricsBox">
+        <div id="topSpacer"></div>
+        <div class="lyrics">${renderChordedLyrics(song.content)}</div>
+        <div id="bottomSpacer"></div>
+      </div>
+    </div>
+    <div id="songFoot">
+      <div id="nextUp">${loadingAudio ? "Finding the audio…" : next ? "Next: " + escapeHtml(next.title) : ""}</div>
+      ${savedMessage ? `<div class="msg ${savedMessageIsError ? "err" : "ok"}" id="gigMsg">${escapeHtml(savedMessage)}</div>` : ""}
+    </div>
   `;
   wireTransposeControls($("songView"), song);
+  sizeSpacers();
+  resetFollow();
+  // align_lyrics.py's word timings, so the lyrics follow the singing while the song plays.
+  lineSpans = null;
+  fetchJson("/api/songs/" + song.id + "/word-timings").then((json) => {
+    if (setList[setIndex] === song) lineSpans = contentLineSpans(json);
+  }).catch(() => {});
   // Counts as viewing it, same as opening it in Songbook.
   fetchJson("/api/songs/" + song.id + "/last-viewed", { method: "POST" }).catch(() => {});
 }
@@ -258,6 +291,7 @@ function renderEdit() {
 
 function goTo(index) {
   if (index < 0 || index >= setList.length) return;
+  if (index !== setIndex) stopAudio();
   setIndex = index;
   savedMessage = "";
   showMode("song");
@@ -305,7 +339,8 @@ $("backBtn").onclick = () => { if (mode === "setlist") showMode("song"); else ba
 $("prevBtn").onclick = () => goTo(setIndex - 1);
 $("nextBtn").onclick = () => goTo(setIndex + 1);
 $("setListBtn").onclick = () => showMode(mode === "setlist" ? "song" : "setlist");
-$("editBtn").onclick = () => { savedMessage = ""; showMode("edit"); };
+$("editBtn").onclick = () => { stopAudio(); savedMessage = ""; showMode("edit"); };
+$("playBtn").onclick = () => togglePlay();
 // Same as the Android song view's Share button: makes this the song shared.html shows.
 $("shareBtn").onclick = async () => {
   const song = setList[setIndex];
@@ -331,12 +366,195 @@ document.addEventListener("keydown", (e) => {
   if (setList.length === 0 || mode !== "song" || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === "ArrowRight") { e.preventDefault(); goTo(setIndex + 1); }
   else if (e.key === "ArrowLeft") { e.preventDefault(); goTo(setIndex - 1); }
+  else if (e.key === " ") { e.preventDefault(); togglePlay(); }
 });
 
-// Any touch on the lyrics (including the start of a manual drag) restarts the 20s countdown.
+// Any touch on the lyrics (including the start of a manual drag) restarts the 20s countdown --
+// unless the song is playing, when a drag nudges the lyrics instead (see followTick).
 document.addEventListener("pointerdown", (e) => {
-  if (mode === "song" && e.target.closest("#songView .lyrics")) armAutoScroll();
+  if (mode !== "song" || !e.target.closest("#lyricsBox")) return;
+  followPointerDown = true;
+  if (!following) armAutoScroll($("lyricsBox"));
 });
+window.addEventListener("pointerup", () => { followPointerDown = false; });
+window.addEventListener("pointercancel", () => { followPointerDown = false; });
+
+// ---- Reading line (same layout as karaoke.html) ----
+const READING_LINE_FRACTION = 0.35;
+
+// Top + bottom spacers add up to exactly one viewport, so the first line starts on the reading
+// line, the last can reach it, and the scroll range equals the lyrics' own height.
+function sizeSpacers() {
+  const wrap = $("lyricsWrap");
+  if (!wrap) return;
+  const h = wrap.clientHeight;
+  const reading = Math.round(h * READING_LINE_FRACTION);
+  $("topSpacer").style.height = reading + "px";
+  $("bottomSpacer").style.height = (h - reading) + "px";
+  $("readingBand").style.top = (reading - 6) + "px";
+}
+window.addEventListener("resize", sizeSpacers);
+
+// ---- Playing the song ----
+// ▶ loads the song's audio (the local mp3, else the YouTube fallback, same as Karaoke) and plays
+// it; after that it pauses and resumes. Nothing plays until asked and songs don't advance on their
+// own -- it's your gig.
+const audio = new Audio();
+let audioSongId = null;   // the song audio.src belongs to, or null
+let loadingAudio = false;
+let loadToken = 0;        // bumped per load so a superseded one can't start playing
+
+function audioUrlFor(song) {
+  return "/api/songs/" + song.id + "/audio" + (guitarTrackIds.has(song.id) ? "?guitar=1" : "");
+}
+
+function updatePlayBtn() {
+  const playing = audioSongId !== null && !audio.paused;
+  $("playBtn").textContent = playing ? "⏸" : "▶";
+  $("playBtn").title = playing ? "Pause" : "Play the song";
+  $("playBtn").disabled = loadingAudio;
+}
+
+function setLoading(loading) {
+  loadingAudio = loading;
+  updatePlayBtn();
+  const next = setList[setIndex + 1];
+  const el = $("nextUp");
+  if (el) el.textContent = loading ? "Finding the audio…" : next ? "Next: " + next.title : "";
+}
+
+function showGigMessage(text, isError) {
+  savedMessage = text;
+  savedMessageIsError = isError;
+  if (mode === "song") renderSong();
+}
+
+function stopAudio() {
+  loadToken++;
+  audioSongId = null;
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+  setLoading(false);
+}
+
+async function togglePlay() {
+  if (setList.length === 0 || loadingAudio) return;
+  const song = setList[setIndex];
+  if (audioSongId === song.id) {
+    if (audio.paused) audio.play().catch(() => {}); else audio.pause();
+    return;
+  }
+  const token = ++loadToken;
+  setLoading(true);
+  const tryPlay = async () => {
+    audio.src = audioUrlFor(song);
+    try { await audio.play(); return true; } catch (e) { return false; }
+  };
+  let ok = await tryPlay();
+  if (token !== loadToken) return;
+  if (!ok && !guitarTrackIds.has(song.id)) {
+    // No local audio -- try the YouTube fallback, same as Karaoke and DJ Bees.
+    try {
+      const r = await fetchJson("/api/songs/" + song.id + "/fetch-audio", { method: "POST" });
+      if (token !== loadToken) return;
+      if (r.ok) ok = await tryPlay();
+      if (token !== loadToken) return;
+    } catch (e) { /* reported below */ }
+  }
+  setLoading(false);
+  if (ok) {
+    audioSongId = song.id;
+  } else {
+    audio.removeAttribute("src");
+    showGigMessage(`Couldn't find audio for "${song.title}".`, true);
+  }
+  updatePlayBtn();
+}
+audio.addEventListener("play", updatePlayBtn);
+audio.addEventListener("pause", updatePlayBtn);
+audio.addEventListener("ended", updatePlayBtn);
+
+// ---- Following the song (same motion as karaoke.html) ----
+// While the current song's audio is loaded (paused included -- pausing just holds the lyrics):
+// with word timings, the line being sung sits on the reading line and the lyrics glide to each
+// next line as it starts; without them (or on the guitar track, which is timed differently), the
+// point (progress) of the way through the lyrics does. Dragging nudges the lyrics ahead of /
+// behind the track and that offset sticks for the song.
+let lineSpans = null;       // contentLineSpans() for the current song, or null
+let following = false;
+let followNudge = 0;
+let followLastTop = null;   // scrollTop we last set, to tell our scrolling from the player's
+let followPointerDown = false;
+let shownLine = -1;
+
+function resetFollow() {
+  followNudge = 0;
+  followLastTop = null;
+  shownLine = -1;
+}
+
+// Each content line is one child of .lyrics (see renderChordedLyrics), re-read every time since
+// transposing replaces them.
+function lyricLineEl(index) {
+  const lyrics = $("lyricsBox") && $("lyricsBox").querySelector(".lyrics");
+  return lyrics ? lyrics.children[index] : null;
+}
+
+function lyricLineTop(index) {
+  const el = lyricLineEl(index);
+  if (!el) return 0;
+  const box = $("lyricsBox");
+  return el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+}
+
+function markLine(index) {
+  const old = lyricLineEl(shownLine);
+  if (old) old.classList.remove("now");
+  const el = lyricLineEl(index);
+  if (el) el.classList.add("now");
+  shownLine = index;
+}
+
+function followTick() {
+  requestAnimationFrame(followTick);
+  const box = $("lyricsBox");
+  const song = setList[setIndex];
+  const timed = lineSpans && !guitarTrackIds.has(song && song.id);
+  const nowFollowing = !!(box && mode === "song" && song && audioSongId === song.id);
+  if (nowFollowing !== following) {
+    following = nowFollowing;
+    followLastTop = null;
+    if (following) stopAutoScroll(); // the song's timing replaces the tap-to-start scroll
+    setScrollStatus(following ? "♪ Following song" : "");
+  }
+  if (!following) return;
+  const maxTop = box.scrollHeight - box.clientHeight;
+  if (maxTop <= 0) return;
+  let expected;
+  if (timed) {
+    const time = audio.currentTime;
+    let line = -1;
+    lineSpans.forEach((s) => { if (s.start <= time) line = s.line; });
+    // Also re-marks after transposing, which replaces the line elements.
+    const lineEl = lyricLineEl(line);
+    if (line !== shownLine || (lineEl && !lineEl.classList.contains("now"))) markLine(line);
+    expected = timedY(lineSpans, time, lyricLineTop) - $("topSpacer").offsetHeight;
+  } else {
+    const duration = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (song.durationMs || 0) / 1000;
+    if (duration <= 0) return;
+    expected = maxTop * Math.min(1, Math.max(0, audio.currentTime / duration));
+  }
+  if (followPointerDown || (followLastTop !== null && Math.abs(box.scrollTop - followLastTop) > 2)) {
+    followNudge = box.scrollTop - expected;
+    followLastTop = box.scrollTop;
+    return;
+  }
+  const target = Math.min(maxTop, Math.max(0, expected + followNudge));
+  if (Math.abs(target - box.scrollTop) >= 0.5) box.scrollTop = target;
+  followLastTop = box.scrollTop;
+}
+requestAnimationFrame(followTick);
 
 loadPlaylists().catch((e) => { $("playlistPicker").innerHTML = "Error: " + escapeHtml(e.message); });
 </script>

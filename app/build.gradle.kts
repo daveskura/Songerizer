@@ -14,9 +14,6 @@ val localProperties = Properties().apply {
     }
 }
 val anthropicApiKey: String = localProperties.getProperty("ANTHROPIC_API_KEY", "")
-// Kept alongside ANTHROPIC_API_KEY -- lyrics/chords fetch and descriptive-tag enrichment moved
-// to Claude, but this stays wired up for other, non-GeminiClient Gemini usage.
-val geminiApiKey: String = localProperties.getProperty("GEMINI_API_KEY", "")
 
 // versionCode/versionPatch live here (not hardcoded below) so installDebug/installRelease
 // can bump them after every real deploy to a device -- see the doLast block near the bottom
@@ -85,7 +82,6 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "ANTHROPIC_API_KEY", "\"$anthropicApiKey\"")
-        buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
         // Stamped automatically at build time -- no manual edits needed.
         buildConfigField("String", "BUILD_DATE", "\"${SimpleDateFormat("yyyy-MM-dd").format(Date())}\"")
     }
@@ -98,9 +94,9 @@ android {
         }
         // The version meant to be shared with other people: no personal songs/playlists (see
         // app/src/distribution/assets/songs.db, built by build_empty_seed_db.py) and no personal
-        // API keys baked in -- downloaders add their own free Gemini key in Admin > Settings
-        // (AppSettings' runtime override); there's no free Claude tier, so Claude-only features
-        // just show the existing "no key set" message. Reuses debug's signing config (the local
+        // API keys baked in -- downloaders can add their own Anthropic key in Admin > Settings
+        // (AppSettings' runtime override); without one, Claude features just show the existing
+        // "no key set" message. Reuses debug's signing config (the local
         // debug.keystore) rather than a dedicated release key -- fine for informal sharing.
         // applicationIdSuffix lets this coexist on a dev device alongside the real app for testing.
         create("distribution") {
@@ -108,7 +104,6 @@ android {
             isDebuggable = false
             applicationIdSuffix = ".public"
             buildConfigField("String", "ANTHROPIC_API_KEY", "\"\"")
-            buildConfigField("String", "GEMINI_API_KEY", "\"\"")
         }
     }
     compileOptions {
@@ -127,6 +122,29 @@ android {
             // install time instead of the modern "load straight out of the APK" packaging,
             // which doesn't give SQLite's extension loader a plain file path to open.
             useLegacyPackaging = true
+        }
+    }
+
+    // On-device lyric sync: whisper.cpp + a small JNI wrapper (src/main/cpp), built only when the
+    // third_party/whisper.cpp submodule is checked out (`git submodule update --init`). Without
+    // it the app still builds; LyricSyncJobs just reports on-device sync as unavailable.
+    if (rootProject.file("third_party/whisper.cpp/CMakeLists.txt").exists()) {
+        defaultConfig {
+            externalNativeBuild {
+                cmake {
+                    // 64-bit only (whisper needs the memory and the speed). This limits only what
+                    // CMake builds -- the prebuilt libsqlitevec.so for every ABI still ships.
+                    abiFilters += listOf("arm64-v8a", "x86_64")
+                    // Always optimized, debug builds included: unoptimized whisper is ~10x slower.
+                    arguments += "-DCMAKE_BUILD_TYPE=Release"
+                }
+            }
+        }
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
         }
     }
 }
