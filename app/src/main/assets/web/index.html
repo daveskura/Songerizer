@@ -33,6 +33,7 @@
       <button id="newSongBtn" class="secondary">+ New Song</button>
       <span id="count" class="sub" style="margin:0"></span>
     </div>
+    <div class="row" id="views" style="margin-bottom:10px; gap:6px; flex-wrap:wrap"></div>
     <div style="display:flex; gap:16px; align-items:flex-start; flex-wrap:wrap">
       <ul class="song-list" id="list" style="flex:1; min-width:260px; max-height:65vh; overflow:auto"></ul>
       <div id="detail" style="flex:2; min-width:280px"></div>
@@ -54,6 +55,26 @@
 
 <script src="/app.js"></script>
 <script>
+// Songbook's list buttons, same as on the tablet (see SongRoutes.list's "view").
+const VIEWS = [
+  ["", "A→Z", "All songs, by title"],
+  ["new", "NEW", "Never viewed first"],
+  ["recent", "RCT", "Most recently viewed first"],
+  ["last25", "25", "Last 25 viewed songs"],
+  ["rank1", "★ 1", "Rank 1 songs"],
+  ["rank10", "★ 10", "Rank 10 songs"],
+  ["unranked", "★ ?", "Unranked songs"]
+];
+let view = "";
+function renderViews() {
+  $("views").innerHTML = VIEWS.map(([v, label, help]) =>
+    `<button data-view="${v}" class="${v === view ? "" : "secondary"}" title="${help}">${label}</button>`).join("");
+  [...$("views").children].forEach((b) => {
+    b.onclick = () => { view = b.dataset.view; $("semantic").checked = false; renderViews(); runQuery(); };
+  });
+}
+renderViews();
+
 let allSongs = [];
 let selected = null;
 let editing = null;
@@ -102,9 +123,7 @@ function startEdit(song) {
 }
 
 async function refreshList() {
-  const result = await fetchJson("/api/songs");
-  allSongs = result.songs;
-  renderList(allSongs);
+  await runQuery();
 }
 
 async function saveEdit() {
@@ -135,22 +154,24 @@ async function saveEdit() {
   }
 }
 
-async function askAiForLyrics(provider, btnId, label) {
+// ✨ Get lyrics: the song's plain lyrics from LRCLIB, into an empty lyrics box.
+async function getLyrics() {
   const title = $("editTitle").value.trim();
   if (!title) { $("editMsg").textContent = "Enter a title first."; return; }
-  $(btnId).disabled = true;
+  if ($("editContent").value.trim()) { $("editMsg").textContent = "Clear the lyrics box first."; return; }
+  $("getLyricsBtn").disabled = true;
   $("editMsg").textContent = "";
   try {
-    const result = await fetchJson("/api/" + provider + "/lyrics", {
+    const result = await fetchJson("/api/claude/lyrics", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, artist: $("editArtist").value.trim(), content: $("editContent").value })
+      body: JSON.stringify({ title, artist: $("editArtist").value.trim() })
     });
     if (result.ok) $("editContent").value = result.content;
-    else $("editMsg").textContent = label + " request failed: " + result.message;
+    else $("editMsg").textContent = result.message;
   } catch (e) {
-    $("editMsg").textContent = label + " request failed: " + e.message;
+    $("editMsg").textContent = "Lyrics lookup failed: " + e.message;
   } finally {
-    $(btnId).disabled = false;
+    $("getLyricsBtn").disabled = false;
   }
 }
 
@@ -212,7 +233,7 @@ function renderDetail() {
       <textarea id="editContent" placeholder="Lyrics / Chords" style="min-height:220px">${escapeHtml(e.content)}</textarea>
       <div class="msg err" id="editMsg" style="margin:8px 0"></div>
       <div class="row">
-        <button id="askClaudeBtn" class="secondary" title="Empty lyrics box: Claude fetches lyrics &amp; chords. Lyrics already there: Claude adds or fixes the chords on them.">✨ Ask Claude for chords</button>
+        <button id="getLyricsBtn" class="secondary" title="Fills an empty lyrics box with the song's plain lyrics from LRCLIB. For chords, use 🎸 Find chords in the tablet app.">✨ Get lyrics</button>
         <button id="saveBtn">💾 ${e.id ? "Update" : "Save"}</button>
         <button id="cancelBtn" class="secondary">Cancel</button>
         ${e.id ? `<button id="resyncBtn" class="secondary" title="Sync lyrics to audio: works out when each word is sung, for the karaoke highlight. Use after changing the lyrics or mp3, or if the highlight drifts. Runs on the tablet.">⏱ Sync lyrics to audio</button>` : ""}
@@ -220,7 +241,7 @@ function renderDetail() {
       </div>
       ${e.id ? `<div class="sub" id="syncStatus" style="margin-top:6px"></div>` : ""}
     `;
-    $("askClaudeBtn").onclick = () => askAiForLyrics("claude", "askClaudeBtn", "Claude");
+    $("getLyricsBtn").onclick = () => getLyrics();
     $("saveBtn").onclick = () => saveEdit();
     $("cancelBtn").onclick = () => cancelEdit();
     if (e.id) {
@@ -272,9 +293,13 @@ async function runQuery() {
     const result = await fetchJson("/api/search?q=" + encodeURIComponent(q) + "&limit=50");
     renderList(result.results.map((r) => r.song));
   } else {
-    const url = "/api/songs" + (q ? "?q=" + encodeURIComponent(q) : "");
-    const result = await fetchJson(url);
-    renderList(result.songs);
+    // The search box narrows whichever list button is on.
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (view) params.set("view", view);
+    const result = await fetchJson("/api/songs" + (params.toString() ? "?" + params : ""));
+    allSongs = result.songs;
+    renderList(allSongs);
   }
 }
 let debounceTimer = null;

@@ -155,6 +155,8 @@ import com.songerizer.data.model.transposeChord
 import com.songerizer.data.model.transposeContent
 import com.songerizer.data.model.transposeLabel
 import com.songerizer.data.remote.ClaudeClient
+import com.songerizer.data.remote.LrclibClient
+import com.songerizer.ui.ChordFinderDialog
 import com.songerizer.data.remote.YouTubeSearchResult
 import com.songerizer.data.remote.downloadYouTubeAudio
 import com.songerizer.data.remote.searchYouTube
@@ -4081,23 +4083,39 @@ private fun RockyokieScreen(
     var artist by remember(youTubeResult) { mutableStateOf(youTubeResult.uploaderName) }
     var capo by remember(youTubeResult) { mutableStateOf("") }
     var content by remember(youTubeResult) { mutableStateOf("") }
+    // Set by the first save: later saves update (and rename) this song instead of adding another.
+    var savedSong by remember(youTubeResult) { mutableStateOf<Song?>(null) }
     var isSaving by remember { mutableStateOf(false) }
-    var isAskingClaude by remember { mutableStateOf(false) }
+    var isFetchingLyrics by remember { mutableStateOf(false) }
+    var showChordFinder by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
-    fun fetchLyricsFromClaude() {
+    fun fetchLyricsFromLrclib() {
         if (title.isBlank()) {
             statusMessage = "Enter a title first."
             return
         }
-        isAskingClaude = true
+        isFetchingLyrics = true
         statusMessage = null
         scope.launch {
-            fetchLyricsAndChordsFromClaude(title, artist, content)
-                .onSuccess { content = it }
-                .onFailure { statusMessage = "Claude request failed: ${it.message}" }
-            isAskingClaude = false
+            fetchLyrics(title, artist)
+                .onSuccess { content = it; statusMessage = "Lyrics from LRCLIB. Use 🎸 Find chords to add chords." }
+                .onFailure { statusMessage = it.message ?: "Lyrics lookup failed" }
+            isFetchingLyrics = false
         }
+    }
+
+    if (showChordFinder) {
+        ChordFinderDialog(
+            title = title,
+            artist = artist,
+            onDismiss = { showChordFinder = false },
+            onImport = { sheet, site ->
+                content = sheet
+                statusMessage = "Chords from $site. Check them, then save."
+                showChordFinder = false
+            }
+        )
     }
 
     Column(modifier = modifier.fillMaxHeight()) {
@@ -4150,10 +4168,17 @@ private fun RockyokieScreen(
             add(
                 IconAction(
                     glyph = "✨",
-                    description = if (content.isBlank()) "Ask Claude for lyrics & chords" else "Ask Claude to add/fix chords on these lyrics",
-                    enabled = !isAskingClaude,
-                    isLoading = isAskingClaude
-                ) { fetchLyricsFromClaude() }
+                    description = if (content.isBlank()) "Get lyrics (LRCLIB)" else "Get lyrics: clear the editor first",
+                    enabled = !isFetchingLyrics && content.isBlank(),
+                    isLoading = isFetchingLyrics
+                ) { fetchLyricsFromLrclib() }
+            )
+            add(
+                IconAction(
+                    glyph = "🎸",
+                    description = "Find chords on chord sites",
+                    enabled = title.isNotBlank()
+                ) { showChordFinder = true }
             )
             add(
                 IconAction(
@@ -4165,6 +4190,30 @@ private fun RockyokieScreen(
                     isSaving = true
                     statusMessage = null
                     scope.launch {
+                        savedSong?.let { previous ->
+                            // Already saved (and downloaded): update the row and rename its files.
+                            try {
+                                val (_, fileRenameFailures) = saveSongWithEmbedding(
+                                    context = context,
+                                    songRepository = songRepository,
+                                    einsteinRepository = einsteinRepository,
+                                    miniLmEmbedder = miniLmEmbedder,
+                                    original = previous,
+                                    title = title,
+                                    artist = artist,
+                                    capo = capo,
+                                    content = content,
+                                    rank = previous.rank
+                                )
+                                savedSong = previous.copy(title = title, artist = artist, capo = capo, content = content)
+                                statusMessage = if (fileRenameFailures.isEmpty()) "Saved."
+                                else "Saved, but couldn't rename: ${fileRenameFailures.joinToString()}"
+                            } catch (e: Exception) {
+                                statusMessage = "Save failed: ${e.message}"
+                            }
+                            isSaving = false
+                            return@launch
+                        }
                         val audioFile = audioFileFor(context, title, artist)
                         if (audioFile == null) {
                             statusMessage = "Save failed: couldn't resolve a file name for this title"
@@ -4187,6 +4236,7 @@ private fun RockyokieScreen(
                                         )
                                     }
                                     einsteinRepository.upsertEmbedding(songId, embedding)
+                                    savedSong = Song(id = songId, title = title, artist = artist, content = content, capo = capo)
                                     statusMessage = "Saved."
                                 } catch (e: Exception) {
                                     statusMessage = "Saved audio, but DB save failed: ${e.message}"
@@ -4269,7 +4319,8 @@ private fun DylanScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showChordProgressions by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
-    var isAskingClaude by remember { mutableStateOf(false) }
+    var isFetchingLyrics by remember { mutableStateOf(false) }
+    var showChordFinder by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var isDeleting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -4283,19 +4334,32 @@ private fun DylanScreen(
         lyricSyncText = savedSong?.let { LyricSyncJobs.describe(it.id, it.title, it.artist) }
     }
 
-    fun fetchLyricsFromClaude() {
+    fun fetchLyricsFromLrclib() {
         if (title.isBlank()) {
             statusMessage = "Enter a title first."
             return
         }
-        isAskingClaude = true
+        isFetchingLyrics = true
         statusMessage = null
         scope.launch {
-            fetchLyricsAndChordsFromClaude(title, artist, content)
-                .onSuccess { content = it }
-                .onFailure { statusMessage = "Claude request failed: ${it.message}" }
-            isAskingClaude = false
+            fetchLyrics(title, artist)
+                .onSuccess { content = it; statusMessage = "Lyrics from LRCLIB. Use 🎸 Find chords to add chords." }
+                .onFailure { statusMessage = it.message ?: "Lyrics lookup failed" }
+            isFetchingLyrics = false
         }
+    }
+
+    if (showChordFinder) {
+        ChordFinderDialog(
+            title = title,
+            artist = artist,
+            onDismiss = { showChordFinder = false },
+            onImport = { sheet, site ->
+                content = sheet
+                statusMessage = "Chords from $site. Check them, then save."
+                showChordFinder = false
+            }
+        )
     }
 
     if (showDeleteDialog && originalTitle != null && songToEdit != null) {
@@ -4404,10 +4468,17 @@ private fun DylanScreen(
             add(
                 IconAction(
                     glyph = "✨",
-                    description = if (content.isBlank()) "Ask Claude for lyrics & chords" else "Ask Claude to add/fix chords on these lyrics",
-                    enabled = !isAskingClaude,
-                    isLoading = isAskingClaude
-                ) { fetchLyricsFromClaude() }
+                    description = if (content.isBlank()) "Get lyrics (LRCLIB)" else "Get lyrics: clear the editor first",
+                    enabled = !isFetchingLyrics && content.isBlank(),
+                    isLoading = isFetchingLyrics
+                ) { fetchLyricsFromLrclib() }
+            )
+            add(
+                IconAction(
+                    glyph = "🎸",
+                    description = "Find chords on chord sites",
+                    enabled = title.isNotBlank()
+                ) { showChordFinder = true }
             )
             savedSong?.id?.let { songId ->
                 add(
@@ -4565,7 +4636,7 @@ private suspend fun saveSongWithEmbedding(
 
 /**
  * In-place edit form used by The Gig and Songbook: the same fields as Write A Song's edit mode,
- * minus its extras (delete, Ask Claude, chord progressions), for fixing a title, chord or line
+ * minus its extras (delete, Get lyrics, Find chords, chord progressions), for fixing a title, chord or line
  * without leaving the song. [onDone] gets the updated song on save, or null on cancel.
  * [onOpenFullEditor], when given, adds a button that jumps to Write A Song for those extras
  * (unsaved changes here are dropped).
@@ -4686,39 +4757,12 @@ private fun SongQuickEditor(
 }
 
 /**
- * Asks Claude for a song's chords. With [existingContent] (lyrics already typed or pasted into the
- * editor) Claude only adds or corrects the bracketed chords and keeps those lyrics as written;
- * with nothing there it's asked for lyrics and chords together.
+ * The ✨ button: the song's plain lyrics from LRCLIB (no chords -- 🎸 Find chords brings those in
+ * from a chord site), or a failure saying LRCLIB doesn't have it.
  */
-internal suspend fun fetchLyricsAndChordsFromClaude(
-    title: String,
-    artist: String,
-    existingContent: String = ""
-): Result<String> {
-    val song = buildString {
-        append("\"").append(title).append("\"")
-        if (artist.isNotBlank()) append(" by $artist")
-    }
-    val prompt = if (existingContent.isNotBlank()) {
-        buildString {
-            append("Below are the lyrics for the song $song. Add guitar chords to them, or correct ")
-            append("the chords if some are already there. Put each chord in square brackets ")
-            append("immediately before the lyric syllable it's played on, e.g. ")
-            append("\"[G]Well it's a [D]long way from...\". Keep every lyric line and word exactly as ")
-            append("given -- only add or fix the bracketed chords. Reply with only the lyrics and ")
-            append("chords -- no commentary, headers, or explanation.\n\n")
-            append(existingContent.trim())
-        }
-    } else {
-        buildString {
-            append("Give me the full lyrics and guitar chords for the song $song. ")
-            append("Put each chord in square brackets immediately before the lyric syllable it's ")
-            append("played on, e.g. \"[G]Well it's a [D]long way from...\". Reply with only the ")
-            append("lyrics and chords -- no commentary, headers, or explanation.")
-        }
-    }
-    return ClaudeClient.generateContent(prompt).map { it.trim() }
-}
+internal suspend fun fetchLyrics(title: String, artist: String): Result<String> =
+    LrclibClient.findPlainLyrics(title, artist)?.let { Result.success(it) }
+        ?: Result.failure(Exception("LRCLIB has no lyrics for this song. Paste them in, or use 🎸 Find chords."))
 
 private data class IconAction(
     val glyph: String,

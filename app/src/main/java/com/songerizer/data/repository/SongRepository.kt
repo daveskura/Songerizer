@@ -3,6 +3,7 @@ package com.songerizer.data.repository
 import com.songerizer.data.local.LocalDatabase
 import com.songerizer.data.local.sanitizeTitleForFilename
 import com.songerizer.data.model.Song
+import com.songerizer.lyricsync.LyricAlignment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -250,6 +251,13 @@ class SongRepository(private val localDatabase: LocalDatabase) {
         rows
     }
 
+    /** Song [songId]'s word_timings JSON as stored, even if its lyrics changed since (callers compare words). */
+    suspend fun getStoredWordTimings(songId: Int): String? = withContext(Dispatchers.IO) {
+        localDatabase.database.rawQuery(
+            "SELECT word_timings FROM songs WHERE id = ?", arrayOf(songId.toString())
+        ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null }
+    }
+
     /** Drops a ⏱ re-sync request without touching the timings themselves. */
     suspend fun clearLyricResyncFlag(songId: Int) = withContext(Dispatchers.IO) {
         val existing = localDatabase.database.rawQuery(
@@ -317,6 +325,7 @@ class SongRepository(private val localDatabase: LocalDatabase) {
             ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else null }
 
             if (matchId != null) {
+                keepTimingsIfOnlyChordsChanged(matchId, content)
                 if (artist != null) {
                     db.execSQL(
                         "UPDATE songs SET title = ?, artist = ?, capo = ?, content = ?, `rank` = ?, " +
@@ -343,6 +352,31 @@ class SongRepository(private val localDatabase: LocalDatabase) {
                 }
             }
         }
+
+    /**
+     * When song [songId]'s current timings still match its lyrics, and [newContent] has the same
+     * sung words (only chords, section labels or spacing differ), moves each word's offsets to
+     * where it now sits and re-stamps lyrics_sha -- so editing chords doesn't throw away a sync
+     * that took minutes of Whisper to make.
+     */
+    private fun keepTimingsIfOnlyChordsChanged(songId: Int, newContent: String) {
+        val db = localDatabase.database
+        val (oldContent, timings) = db.rawQuery(
+            "SELECT content, word_timings FROM songs WHERE id = ?", arrayOf(songId.toString())
+        ).use { c -> if (c.moveToFirst() && !c.isNull(1)) (c.getString(0) ?: "") to c.getString(1) else return }
+        if (oldContent == newContent) return
+        val json = runCatching { org.json.JSONObject(timings) }.getOrNull() ?: return
+        if (json.optString("lyrics_sha") != LyricAlignment.lyricsSha(oldContent)) return
+        val words = json.optJSONArray("words") ?: return
+        val tokens = LyricAlignment.tokenizeLyrics(newContent)
+        if (tokens.size != words.length()) return
+        for (i in tokens.indices) if (tokens[i].w != words.getJSONObject(i).optString("w")) return
+        for (i in tokens.indices) {
+            words.getJSONObject(i).put("s", tokens[i].s).put("e", tokens[i].e).put("line", tokens[i].line)
+        }
+        json.put("lyrics_sha", LyricAlignment.lyricsSha(newContent))
+        db.execSQL("UPDATE songs SET word_timings = ? WHERE id = ?", arrayOf<Any>(json.toString(), songId))
+    }
 
     /**
      * True when a song other than [songId] has a title that maps to the same filename as [title]

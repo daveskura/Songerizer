@@ -218,9 +218,46 @@ what it does, or tap the **?** at the end of a toolbar for a list of that
 screen's buttons. On the website, long-press (or hover) a button, or tap the
 **?** in the top-right corner for a legend of the page's icon buttons.
 
-## Chords from Claude
+## Songbook lists
 
-**✨ Ask Claude for chords** (song editor in the app; song page on the website)
-asks Claude for the song's lyrics with chords, or — if the box already has
-lyrics — adds or fixes the chords on them. It needs a Claude API key, set in
-Admin settings. (This replaced the earlier Gemini integration.)
+The buttons under the Songbook list (in the app, and on the website's Songbook
+page) pick which songs show and in what order:
+
+| Button | Shows |
+|---|---|
+| A→Z | All songs, by title |
+| NEW | Never-viewed songs first |
+| RCT | Most recently viewed first |
+| 25 | The last 25 songs viewed |
+| ★ 1 / ★ 10 | Songs ranked 1 / ranked 10 |
+| ★ ? | Unranked songs |
+
+On the website the search box narrows whichever list is selected (e.g. RCT plus
+"rain"). Ticking **Semantic search** searches by meaning instead.
+
+## Lyrics and chords
+
+- **✨ Get lyrics** (song editor in the app; song page on the website) fills an
+  empty lyrics box with the song's plain lyrics, no chords, from
+  [LRCLIB](https://lrclib.net), a free lyrics database. It needs no key.
+- **🎸 Find chords** (song editors in the app) finds the chords on the chord
+  sites. It runs one Claude web search for the title and artist across the
+  chord sites (Ultimate Guitar, Cifra Club, Banana Cifras, Chordie, Ukutabs,
+  BigChords, AZChords, GuitarSongs.club, Guitartabs.cc, Tabs.vn), then shows a
+  tab for each site that has the song, opened on that song's page. Pick the
+  version you trust and tap **Use these chords**. The app converts the sheet's
+  chords-above-the-words layout to its inline `[G]` format and replaces the
+  editor's contents. Nothing is saved until you tap 💾. If the sheet isn't
+  picked up, select it on the page (long-press and drag) and tap again.
+  - Each search uses your Claude API key (Admin settings): one request plus
+    up to three web searches.
+  - Only pages you open are read. The app never downloads chord sites in the
+    background, and sites that block apps stay blocked.
+  - The site list and the converter are in `data/model/ChordSheets.kt`; the
+    screen is `ui/ChordFinder.kt`.
+- **Editing only chords keeps lyric sync.** If a save changes chords, section
+  labels or spacing but not the sung words, the word timings are kept and moved
+  to match, so no re-sync is needed.
+- **Renaming a song saves it in place.** Saving under a new title or artist on
+  Search YouTube updates that song and renames its files, rather than adding a
+  second copy.

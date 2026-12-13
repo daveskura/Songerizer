@@ -295,7 +295,7 @@ class SongerizerServer(
         if (method == "GET" && path == "/api/youtube/search") return writeJson(output, 200, youTubeRoutes.search(req.query))
         if (method == "POST" && path == "/api/youtube/save") return writeJson(output, 200, youTubeRoutes.save(bodyJson(req, input, output)))
 
-        // Claude (Dylan/Rockyokie "Ask Claude for lyrics & chords")
+        // Lyrics lookup (the editors' ✨ "Get lyrics" button, via LRCLIB)
         if (method == "POST" && path == "/api/claude/lyrics") return writeJson(output, 200, claudeRoutes.lyrics(bodyJson(req, input, output)))
 
 

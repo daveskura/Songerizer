@@ -44,7 +44,17 @@ class SongRoutes(
         } else {
             "title COLLATE NOCASE"
         }
-        var songs = if (filter.isEmpty) songRepository.getAllSongs(sort) else songRepository.getFilteredSongs(filter, sort)
+        // view = one of Songbook's list buttons on the tablet (NEW, ★ 1, ★ ?, ★ 10, A→Z, RCT,
+        // 25), using the same queries so both list songs in the same order.
+        var songs = when (query["view"]) {
+            "new" -> songRepository.getAllSongs("last_viewed")
+            "rank1" -> songRepository.getRankedSongs("1", "title")
+            "unranked" -> songRepository.getRankedSongs("", "`rank`")
+            "rank10" -> songRepository.getRankedSongs("10", "title")
+            "recent" -> songRepository.getAllSongs("last_viewed desc")
+            "last25" -> songRepository.getAllSongs("last_viewed Desc limit 25")
+            else -> if (filter.isEmpty) songRepository.getAllSongs(sort) else songRepository.getFilteredSongs(filter, sort)
+        }
 
         // Free-text filter, done in-memory rather than via songs_fts -- the library is small
         // (hundreds to low thousands of songs, see EinsteinRepository's own reasoning for the
