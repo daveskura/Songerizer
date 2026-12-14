@@ -5325,7 +5325,9 @@ private fun SongPerformanceView(
     // reading line and the last can reach it -- and, while a track plays without usable word
     // timings (or it's the guitar track), scroll by track progress over [audioDurationMs].
     karaokeLayout: Boolean = false,
-    audioDurationMs: () -> Int? = { null }
+    audioDurationMs: () -> Int? = { null },
+    // Songbook: lyric sync status ("Sync 87%", "Not synced"), shown after the rank.
+    lyricSyncLabel: String? = null
 ) {
     // Keyed on song.id so moving to another song (The Gig's Prev/Next) starts back at the top
     // with auto-scroll idle, rather than inheriting the previous song's scroll position.
@@ -5404,7 +5406,8 @@ private fun SongPerformanceView(
                 Text(
                     text = "${song.artist} • Key ${transposeChord(song.songKey, semitones)} • Capo ${song.capo}" +
                         (song.tempoBpm?.let { " • ${it.roundToInt()} BPM" } ?: "") +
-                        " • " + (song.rank.trim().takeIf { it.isNotEmpty() }?.let { "Rank $it" } ?: "Unranked"),
+                        " • " + (song.rank.trim().takeIf { it.isNotEmpty() }?.let { "Rank $it" } ?: "Unranked") +
+                        (lyricSyncLabel?.let { " • $it" } ?: ""),
                     fontSize = 16.sp,
                     modifier = Modifier.align(Alignment.CenterVertically)
                 )
@@ -5586,8 +5589,10 @@ fun SongDetailScreen(
 
     // align_lyrics.py word timings, so the lyrics follow the singing while the studio version plays.
     var wordTimingsJson by remember(song.id) { mutableStateOf<String?>(null) }
+    var lyricSyncLabel by remember(song.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(song.id) {
         wordTimingsJson = songRepository.getWordTimings(song.id)
+        lyricSyncLabel = songRepository.getLyricSyncStatus(song.id, audioFile?.length()).shortLabel
     }
 
     Column(modifier = modifier.fillMaxHeight()) {
@@ -5595,6 +5600,7 @@ fun SongDetailScreen(
             song = song,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             wordTimingsJson = wordTimingsJson,
+            lyricSyncLabel = lyricSyncLabel,
             // Only the studio version: the guitar track is a different recording, timed differently.
             audioPositionMs = {
                 mediaPlayer?.takeIf { isPlayingAudio && !useGuitarVersion }

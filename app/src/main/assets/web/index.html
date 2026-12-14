@@ -264,7 +264,7 @@ function renderDetail() {
     <h2 style="text-transform:none;letter-spacing:0;color:var(--text);font-size:18px">${escapeHtml(s.title)}</h2>
     <div class="sub" style="margin-bottom:8px">
       ${escapeHtml(s.artist || "")}${s.songKey ? " &middot; " + songKeyHtml(s.songKey) : ""}${s.capo ? " &middot; Capo: " + escapeHtml(s.capo) : ""}
-      &middot; ${(s.rank || "").trim() ? "Rank " + escapeHtml(s.rank.trim()) : "Unranked"}
+      &middot; ${(s.rank || "").trim() ? "Rank " + escapeHtml(s.rank.trim()) : "Unranked"}${s.lyricSync ? " &middot; " + escapeHtml(s.lyricSync) : ""}
     </div>
     ${transposeControlsHtml()}
     <div class="row" style="margin-bottom:12px">

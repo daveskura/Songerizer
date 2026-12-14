@@ -403,6 +403,14 @@ class SongRepository(private val localDatabase: LocalDatabase) {
 data class LyricSync(val state: State, val coverage: Double?) {
     /** NONE: never synced. STALE: synced, but the lyrics or audio changed since. REQUESTED: ⏱ tapped. */
     enum class State { NONE, STALE, REQUESTED, CURRENT }
+
+    /** Short form for the Songbook song view's info line: "Sync 87%", "Sync 87% (stale)", "Not synced". */
+    val shortLabel: String
+        get() = when {
+            coverage == null || state == State.NONE -> "Not synced"
+            state == State.STALE -> "Sync ${(coverage * 100).toInt()}% (stale)"
+            else -> "Sync ${(coverage * 100).toInt()}%"
+        }
 }
 
 data class LyricSyncRow(val id: Int, val title: String, val artist: String, val content: String, val wordTimings: String?)

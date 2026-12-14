@@ -67,7 +67,9 @@ class SongRoutes(
     }
 
     fun get(id: Int): JSONObject = runBlocking {
-        (songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")).toJson()
+        val song = songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
+        val audio = findAudioFile(context, song.title, song.artist)
+        song.toJson().put("lyricSync", songRepository.getLyricSyncStatus(id, audio?.length()).shortLabel)
     }
 
     /**
