@@ -7,6 +7,7 @@ import com.songerizer.data.local.findAudioFile
 import com.songerizer.data.local.findGuitarAudioFile
 import com.songerizer.data.local.renameSongFiles
 import com.songerizer.data.repository.EinsteinRepository
+import com.songerizer.data.repository.RANK_ASC_ORDER
 import com.songerizer.data.repository.SongFilter
 import com.songerizer.data.repository.SongRepository
 import com.songerizer.data.repository.textSearch
@@ -45,13 +46,14 @@ class SongRoutes(
         } else {
             "title COLLATE NOCASE"
         }
-        // view = one of Songbook's list buttons on the tablet (NEW, ★ 1, ★ ?, ★ 10, A→Z, RCT,
+        // view = one of Songbook's list buttons on the tablet (NEW, ★ 1, ★ ?, ★ 10, ★↑, A→Z, RCT,
         // 25), using the same queries so both list songs in the same order.
         var songs = when (query["view"]) {
             "new" -> songRepository.getAllSongs("last_viewed")
             "rank1" -> songRepository.getRankedSongs("1", "title")
             "unranked" -> songRepository.getRankedSongs("", "`rank`")
             "rank10" -> songRepository.getRankedSongs("10", "title")
+            "rankAsc" -> songRepository.getAllSongs(RANK_ASC_ORDER)
             "recent" -> songRepository.getAllSongs("last_viewed desc")
             "last25" -> songRepository.getAllSongs("last_viewed Desc limit 25")
             else -> if (filter.isEmpty) songRepository.getAllSongs(sort) else songRepository.getFilteredSongs(filter, sort)

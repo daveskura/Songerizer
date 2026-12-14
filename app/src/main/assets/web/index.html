@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The Music I Love</title>
 <link rel="stylesheet" href="/style.css">
+<style>
+  /* Viewing a song: lyrics/chords big enough to read at arm's length, like The Gig. */
+  #detail .lyrics { font-size: 23px; line-height: 1.8; }
+  #detail .chord-name { font-size: 0.9em; }
+</style>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ctext y='19' font-size='19'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E">
 </head>
 <body>
@@ -36,7 +41,7 @@
     <div class="row" id="views" style="margin-bottom:10px; gap:6px; flex-wrap:wrap"></div>
     <div style="display:flex; gap:16px; align-items:flex-start; flex-wrap:wrap">
       <ul class="song-list" id="list" style="flex:1; min-width:260px; max-height:65vh; overflow:auto"></ul>
-      <div id="detail" style="flex:2; min-width:280px"></div>
+      <div id="detail" style="flex:3; min-width:280px"></div>
     </div>
   </section>
 </div>
@@ -63,7 +68,8 @@ const VIEWS = [
   ["last25", "25", "Last 25 viewed songs"],
   ["rank1", "★ 1", "Rank 1 songs"],
   ["rank10", "★ 10", "Rank 10 songs"],
-  ["unranked", "★ ?", "Unranked songs"]
+  ["unranked", "★ ?", "Unranked songs"],
+  ["rankAsc", "★↑", "By rank (1 first), then title; unranked last"]
 ];
 let view = "";
 function renderViews() {
@@ -258,6 +264,7 @@ function renderDetail() {
     <h2 style="text-transform:none;letter-spacing:0;color:var(--text);font-size:18px">${escapeHtml(s.title)}</h2>
     <div class="sub" style="margin-bottom:8px">
       ${escapeHtml(s.artist || "")}${s.songKey ? " &middot; " + songKeyHtml(s.songKey) : ""}${s.capo ? " &middot; Capo: " + escapeHtml(s.capo) : ""}
+      &middot; ${(s.rank || "").trim() ? "Rank " + escapeHtml(s.rank.trim()) : "Unranked"}
     </div>
     ${transposeControlsHtml()}
     <div class="row" style="margin-bottom:12px">
