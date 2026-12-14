@@ -21,7 +21,7 @@ body {
   font: 15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
   padding-bottom: 84px; /* room for the fixed player bar */
 }
-.wrap { max-width: 1000px; margin: 0 auto; padding: 20px 16px 64px; }
+.wrap { max-width: none; margin: 0 auto; padding: 20px 24px 64px; }  /* fill the browser window */
 h1 { font-size: 20px; margin: 0 0 4px; }
 h2 { font-size: 13px; margin: 0 0 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 700; }
 .sub { color: var(--muted); margin: 0 0 24px; }

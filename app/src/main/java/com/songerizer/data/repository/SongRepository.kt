@@ -7,6 +7,13 @@ import com.songerizer.lyricsync.LyricAlignment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/**
+ * ORDER BY for Songbook's "★↑" list: rank 1, 2, ... 10 (as numbers, not text, so 10 comes after
+ * 9), ties broken by title A→Z; unranked songs ("" or NULL) go last, also by title.
+ */
+const val RANK_ASC_ORDER =
+    "CAST(NULLIF(`rank`, '') AS INTEGER) IS NULL, CAST(NULLIF(`rank`, '') AS INTEGER), title COLLATE NOCASE"
+
 class SongRepository(private val localDatabase: LocalDatabase) {
 
     /** Single song by id, or null -- used by the HTTP server's per-song routes (get/audio/delete/etc). */

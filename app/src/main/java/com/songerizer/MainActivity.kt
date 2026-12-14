@@ -164,6 +164,7 @@ import com.songerizer.data.repository.DynamicPlaylists
 import com.songerizer.data.repository.EinsteinRepository
 import com.songerizer.lyricsync.LyricSyncJobs
 import com.songerizer.data.repository.PlaylistRepository
+import com.songerizer.data.repository.RANK_ASC_ORDER
 import com.songerizer.data.repository.SavedFrequencyRepository
 import com.songerizer.data.repository.SongFilter
 import com.songerizer.data.repository.SongMatch
@@ -5059,6 +5060,9 @@ fun SongListScreen(
             SongListAction("★ 10", "Rank 10 songs") {
                 scope.launch { songs = songRepository.getRankedSongs("10", "title") }
             },
+            SongListAction("★↑", "Sort by rank, then title") {
+                scope.launch { songs = songRepository.getAllSongs(RANK_ASC_ORDER) }
+            },
             SongListAction("A→Z", "Sort by title") {
                 scope.launch { songs = songRepository.getRankedSongs("%", "title") }
             },
@@ -5397,7 +5401,8 @@ private fun SongPerformanceView(
                 )
                 Text(
                     text = "${song.artist} • Key ${transposeChord(song.songKey, semitones)} • Capo ${song.capo}" +
-                        (song.tempoBpm?.let { " • ${it.roundToInt()} BPM" } ?: ""),
+                        (song.tempoBpm?.let { " • ${it.roundToInt()} BPM" } ?: "") +
+                        " • " + (song.rank.trim().takeIf { it.isNotEmpty() }?.let { "Rank $it" } ?: "Unranked"),
                     fontSize = 16.sp,
                     modifier = Modifier.align(Alignment.CenterVertically)
                 )
