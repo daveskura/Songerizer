@@ -4947,6 +4947,8 @@ fun SongListScreen(
 
     LaunchedEffect(Unit) {
         songCount = statsRepository.getSongCount()
+        // Default list: same as the ★↑ button (rank 1 first, then title; unranked last).
+        songs = songRepository.getAllSongs(RANK_ASC_ORDER)
     }
 
     fun runSemanticSearch() {

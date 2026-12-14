@@ -71,7 +71,7 @@ const VIEWS = [
   ["unranked", "★ ?", "Unranked songs"],
   ["rankAsc", "★↑", "By rank (1 first), then title; unranked last"]
 ];
-let view = "";
+let view = "rankAsc";
 function renderViews() {
   $("views").innerHTML = VIEWS.map(([v, label, help]) =>
     `<button data-view="${v}" class="${v === view ? "" : "secondary"}" title="${help}">${label}</button>`).join("");
