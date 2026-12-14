@@ -361,6 +361,25 @@ class SongRepository(private val localDatabase: LocalDatabase) {
         }
 
     /**
+     * Rewrites song [songId]'s chords and key shifted by [semitones] -- the song view's transpose
+     * Save, so the song opens in the new key from then on. Lyric sync is kept (only chords change).
+     * Returns false when there's no such song.
+     */
+    suspend fun saveTransposed(songId: Int, semitones: Int): Boolean = withContext(Dispatchers.IO) {
+        val db = localDatabase.database
+        val (content, songKey) = db.rawQuery(
+            "SELECT content, song_key FROM songs WHERE id = ?", arrayOf(songId.toString())
+        ).use { c -> if (c.moveToFirst()) (c.getString(0) ?: "") to (c.getString(1) ?: "") else return@withContext false }
+        val newContent = com.songerizer.data.model.transposeContent(content, semitones)
+        keepTimingsIfOnlyChordsChanged(songId, newContent)
+        db.execSQL(
+            "UPDATE songs SET content = ?, song_key = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            arrayOf<Any>(newContent, com.songerizer.data.model.transposeChord(songKey, semitones), songId)
+        )
+        true
+    }
+
+    /**
      * When song [songId]'s current timings still match its lyrics, and [newContent] has the same
      * sung words (only chords, section labels or spacing differ), moves each word's offsets to
      * where it now sits and re-stamps lyrics_sha -- so editing chords doesn't throw away a sync

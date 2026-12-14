@@ -2,8 +2,8 @@ package com.songerizer.data.model
 
 /**
  * Transposes the bracketed chords in song content (e.g. "[G]Well it's a [D/F#]long way") by
- * whole semitones, for the song views' half-step up/down buttons. View-only: the stored song is
- * never rewritten. Mirrored in web/app.js (transposeChord) so the browser views shift identically.
+ * whole semitones, for the song views' half-step up/down buttons. A shift is view-only until the
+ * Songbook's Save writes it back (SongRepository.saveTransposed). Mirrored in web/app.js (transposeChord) so the browser views shift identically.
  *
  * Brackets also hold section labels ("[Chorus]", "[Bridge]", "[Riff 2 x2]"), so a bracket is only
  * transposed when its whole text parses as a chord -- anything else is left exactly as written.

@@ -65,6 +65,7 @@ class SearchRoutes(
         durationMinMs = query["durationMinMs"]?.toLongOrNull(),
         durationMaxMs = query["durationMaxMs"]?.toLongOrNull(),
         rankMin = query["rankMin"]?.toIntOrNull(),
+        rankMax = query["rankMax"]?.toIntOrNull(),
         artistContains = query["artist"]
     )
 
@@ -76,6 +77,7 @@ class SearchRoutes(
         durationMinMs = body.optLong("durationMinMs", -1).takeIf { it >= 0 },
         durationMaxMs = body.optLong("durationMaxMs", -1).takeIf { it >= 0 },
         rankMin = body.optInt("rankMin", -1).takeIf { it >= 0 },
+        rankMax = body.optInt("rankMax", -1).takeIf { it >= 0 },
         artistContains = body.optString("artist", "").ifBlank { null }
     )
 

@@ -58,7 +58,10 @@
           <input type="text" id="minMin" placeholder="Min length (min)" style="flex:1">
           <input type="text" id="minMax" placeholder="Max length (min)" style="flex:1">
         </div>
-        <input type="text" id="rankMin" placeholder="Min rank (1–10)" style="width:100%;margin-bottom:6px">
+        <div class="row" style="margin-bottom:6px">
+          <input type="text" id="rankMin" placeholder="Rank from (1–10)" style="flex:1">
+          <input type="text" id="rankMax" placeholder="Rank to (1–10)" style="flex:1">
+        </div>
         <span class="chip" id="clearFiltersChip">Clear filters</span>
       </div>
       <div class="msg err" id="exploreMsg"></div>
@@ -321,7 +324,7 @@ $("clearFiltersChip").onclick = () => {
   selectedKeys = new Set();
   $("yearMin").value = ""; $("yearMax").value = "";
   $("minMin").value = ""; $("minMax").value = "";
-  $("rankMin").value = "";
+  $("rankMin").value = ""; $("rankMax").value = "";
   renderChips("genreChips", allGenres, selectedGenres);
   renderChips("keyChips", allKeys, selectedKeys);
 };
@@ -335,6 +338,7 @@ function filterParams() {
   if ($("minMin").value) params.set("durationMinMs", Math.round(parseFloat($("minMin").value) * 60000));
   if ($("minMax").value) params.set("durationMaxMs", Math.round(parseFloat($("minMax").value) * 60000));
   if ($("rankMin").value) params.set("rankMin", $("rankMin").value);
+  if ($("rankMax").value) params.set("rankMax", $("rankMax").value);
   return params;
 }
 
@@ -347,6 +351,7 @@ function filterBody() {
   if ($("minMin").value) body.durationMinMs = Math.round(parseFloat($("minMin").value) * 60000);
   if ($("minMax").value) body.durationMaxMs = Math.round(parseFloat($("minMax").value) * 60000);
   if ($("rankMin").value) body.rankMin = parseInt($("rankMin").value, 10);
+  if ($("rankMax").value) body.rankMax = parseInt($("rankMax").value, 10);
   return body;
 }
 

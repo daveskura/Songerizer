@@ -151,7 +151,7 @@ function transposeContent(content, semitones) {
 // Song-view transpose buttons: drop transposeControlsHtml() into a page's song view, render the
 // key with songKeyHtml(), then call wireTransposeControls(root, song) once the view is in the
 // DOM. The shift lives in that closure, so re-rendering the view (e.g. moving to another song)
-// starts back at 0.
+// starts back at 0. Pass onSave(semitones) to show a Save button that stores the shift.
 function transposeControlsHtml() {
   return `<div class="transpose row">
     <span class="transpose-title">Transpose</span>
@@ -159,6 +159,7 @@ function transposeControlsHtml() {
     <span class="transpose-amount">0</span>
     <button class="secondary" data-shift="1" title="Up a half step">+ ½</button>
     <button class="secondary transpose-reset" data-shift="0" style="display:none">Reset</button>
+    <button class="transpose-save" style="display:none" title="Keep these chords and key as the song's own">💾 Save</button>
   </div>`;
 }
 
@@ -166,9 +167,14 @@ function songKeyHtml(songKey) {
   return songKey ? `Key: <span class="song-key">${escapeHtml(songKey)}</span>` : "";
 }
 
-function wireTransposeControls(root, song) {
+function wireTransposeControls(root, song, onSave) {
   let semitones = 0;
-  root.querySelectorAll(".transpose button").forEach((btn) => {
+  const saveBtn = root.querySelector(".transpose-save");
+  saveBtn.onclick = async () => {
+    saveBtn.disabled = true;
+    try { await onSave(semitones); } finally { saveBtn.disabled = false; }
+  };
+  root.querySelectorAll(".transpose button[data-shift]").forEach((btn) => {
     btn.onclick = () => {
       const shift = parseInt(btn.dataset.shift, 10);
       semitones = shift === 0 ? 0 : semitones + shift;
@@ -177,6 +183,7 @@ function wireTransposeControls(root, song) {
       if (keyEl) keyEl.textContent = transposeChord(song.songKey, semitones);
       root.querySelector(".transpose-amount").textContent = semitones > 0 ? "+" + semitones : String(semitones);
       root.querySelector(".transpose-reset").style.display = semitones === 0 ? "none" : "";
+      saveBtn.style.display = onSave && semitones % 12 !== 0 ? "" : "none";
     };
   });
 }

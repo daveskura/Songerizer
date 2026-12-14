@@ -39,6 +39,7 @@ class SongRoutes(
             durationMinMs = query["durationMinMs"]?.toLongOrNull(),
             durationMaxMs = query["durationMaxMs"]?.toLongOrNull(),
             rankMin = query["rankMin"]?.toIntOrNull(),
+            rankMax = query["rankMax"]?.toIntOrNull(),
             artistContains = query["artist"]
         )
         val sort = if (query["sort"] == "rank") {
@@ -124,6 +125,29 @@ class SongRoutes(
         }
         JSONObject().put("ok", true).put("id", songId)
             .put("fileRenameFailures", JSONArray(fileRenameFailures))
+    }
+
+    /** The web song view's transpose Save: stores the chords and key shifted by body.semitones, then re-embeds. */
+    fun saveTransposed(id: Int, body: JSONObject): JSONObject = runBlocking {
+        val semitones = body.optInt("semitones", 0)
+        require(songRepository.saveTransposed(id, semitones)) { "no such song: $id" }
+        songRepository.getById(id)?.let { saved ->
+            val embedding = miniLmEmbedder().embedSong(
+                title = saved.title,
+                artist = saved.artist,
+                songKey = saved.songKey,
+                capo = saved.capo,
+                content = saved.content,
+                genre = saved.genre,
+                album = saved.album,
+                year = saved.year,
+                composer = saved.composer,
+                albumArtist = saved.albumArtist,
+                durationMs = saved.durationMs
+            )
+            einsteinRepository.upsertEmbedding(id, embedding)
+        }
+        get(id).put("ok", true)
     }
 
     fun delete(id: Int): JSONObject = runBlocking {

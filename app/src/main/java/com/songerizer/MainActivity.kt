@@ -3570,6 +3570,7 @@ private fun EinsteinExploreScreen(
     var minutesMinText by remember { mutableStateOf("") }
     var minutesMaxText by remember { mutableStateOf("") }
     var rankMinText by remember { mutableStateOf("") }
+    var rankMaxText by remember { mutableStateOf("") }
 
     var results by remember { mutableStateOf<List<SongMatch>>(emptyList()) }
     var selected by remember { mutableStateOf<Map<Int, Song>>(emptyMap()) }
@@ -3593,7 +3594,8 @@ private fun EinsteinExploreScreen(
         yearMax = yearMaxText.toIntOrNull(),
         durationMinMs = minutesMinText.toDoubleOrNull()?.let { (it * 60_000).toLong() },
         durationMaxMs = minutesMaxText.toDoubleOrNull()?.let { (it * 60_000).toLong() },
-        rankMin = rankMinText.toIntOrNull()
+        rankMin = rankMinText.toIntOrNull(),
+        rankMax = rankMaxText.toIntOrNull()
     )
 
     fun toggle(song: Song) {
@@ -3689,10 +3691,11 @@ private fun EinsteinExploreScreen(
         minutesMinText = ""
         minutesMaxText = ""
         rankMinText = ""
+        rankMaxText = ""
     }
 
     val filterCount = selectedGenres.size + selectedKeys.size +
-        listOf(yearMinText, yearMaxText, minutesMinText, minutesMaxText, rankMinText).count { it.isNotBlank() }
+        listOf(yearMinText, yearMaxText, minutesMinText, minutesMaxText, rankMinText, rankMaxText).count { it.isNotBlank() }
     val visibleResults = if (showingFitRanking) results else results.filter { !selected.containsKey(it.song.id) }
 
     Column(modifier = modifier.fillMaxHeight()) {
@@ -3794,14 +3797,25 @@ private fun EinsteinExploreScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                OutlinedTextField(
-                    value = rankMinText,
-                    onValueChange = { rankMinText = it.filter(Char::isDigit) },
-                    label = { Text("Min rank (1–10)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                )
+                // Rank range, both ends inclusive (e.g. 1 to 3); unranked songs are left out once either is set.
+                Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    OutlinedTextField(
+                        value = rankMinText,
+                        onValueChange = { rankMinText = it.filter(Char::isDigit) },
+                        label = { Text("Rank from (1–10)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    OutlinedTextField(
+                        value = rankMaxText,
+                        onValueChange = { rankMaxText = it.filter(Char::isDigit) },
+                        label = { Text("Rank to (1–10)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 if (filterCount > 0) {
                     Text(
                         text = "Clear filters",
@@ -4997,6 +5011,32 @@ fun SongListScreen(
             songRepository = songRepository,
             onBack = { onSelectedSongChange(null) },
             onEdit = { isEditingSelected = true },
+            onSaveTransposed = { semitones ->
+                val songId = selectedSong.id
+                scope.launch {
+                    if (!songRepository.saveTransposed(songId, semitones)) return@launch
+                    val updated = songRepository.getById(songId) ?: return@launch
+                    // Swap it into the current results so the list shows it on Back.
+                    songs = songs.map { if (it.id == updated.id) updated else it }
+                    onSelectedSongChange(updated)
+                    val embedding = withContext(Dispatchers.Default) {
+                        miniLmEmbedder().embedSong(
+                            title = updated.title,
+                            artist = updated.artist,
+                            songKey = updated.songKey,
+                            capo = updated.capo,
+                            content = updated.content,
+                            genre = updated.genre,
+                            album = updated.album,
+                            year = updated.year,
+                            composer = updated.composer,
+                            albumArtist = updated.albumArtist,
+                            durationMs = updated.durationMs
+                        )
+                    }
+                    einsteinRepository.upsertEmbedding(songId, embedding)
+                }
+            },
             modifier = modifier
         )
         return
@@ -5327,7 +5367,10 @@ private fun SongPerformanceView(
     karaokeLayout: Boolean = false,
     audioDurationMs: () -> Int? = { null },
     // Songbook: lyric sync status ("Sync 87%", "Not synced"), shown after the rank.
-    lyricSyncLabel: String? = null
+    lyricSyncLabel: String? = null,
+    // Songbook: stores the current transpose shift as the song's own chords and key (a Save
+    // button appears beside Reset). Null (The Gig) keeps transposing view-only.
+    onSaveTransposed: ((semitones: Int) -> Unit)? = null
 ) {
     // Keyed on song.id so moving to another song (The Gig's Prev/Next) starts back at the top
     // with auto-scroll idle, rather than inheriting the previous song's scroll position.
@@ -5340,9 +5383,9 @@ private fun SongPerformanceView(
         var touchCount by remember { mutableStateOf(0) }
         // Persisted on/off for touch-to-start auto-scroll; when off, touches never arm the countdown.
         var autoScrollEnabled by remember { mutableStateOf(AppSettings.autoScrollEnabled) }
-        // Half-step chord shift from the transpose buttons -- view-only, so it resets to 0 when
-        // moving to another song and the stored content is never touched.
-        var semitones by remember { mutableStateOf(0) }
+        // Half-step chord shift from the transpose buttons -- view-only unless saved. Resets to 0
+        // when moving to another song, and when a save changes the stored content.
+        var semitones by remember(song.content) { mutableStateOf(0) }
         val content = remember(song.content, semitones) { transposeContent(song.content, semitones) }
         val density = LocalDensity.current
         val lineSpans = remember(wordTimingsJson) { contentLineSpans(wordTimingsJson) }
@@ -5438,6 +5481,14 @@ private fun SongPerformanceView(
                             contentPadding = PaddingValues(horizontal = 8.dp),
                             modifier = Modifier.height(32.dp)
                         ) { Text("Reset", fontSize = 14.sp) }
+                        // A whole octave changes nothing, so there's nothing to save.
+                        if (onSaveTransposed != null && semitones % 12 != 0) {
+                            TextButton(
+                                onClick = { onSaveTransposed(semitones) },
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) { Text("💾 Save", fontSize = 14.sp) }
+                        }
                     }
                 }
                 // Toggle chip doubles as the countdown/scrolling status so it needs no line of its own.
@@ -5517,6 +5568,7 @@ fun SongDetailScreen(
     songRepository: SongRepository,
     onBack: () -> Unit,
     onEdit: (Song) -> Unit,
+    onSaveTransposed: ((semitones: Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -5590,7 +5642,8 @@ fun SongDetailScreen(
     // align_lyrics.py word timings, so the lyrics follow the singing while the studio version plays.
     var wordTimingsJson by remember(song.id) { mutableStateOf<String?>(null) }
     var lyricSyncLabel by remember(song.id) { mutableStateOf<String?>(null) }
-    LaunchedEffect(song.id) {
+    // Also on content: a transpose Save re-stamps the timings for the new chords.
+    LaunchedEffect(song.id, song.content) {
         wordTimingsJson = songRepository.getWordTimings(song.id)
         lyricSyncLabel = songRepository.getLyricSyncStatus(song.id, audioFile?.length()).shortLabel
     }
@@ -5601,6 +5654,7 @@ fun SongDetailScreen(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             wordTimingsJson = wordTimingsJson,
             lyricSyncLabel = lyricSyncLabel,
+            onSaveTransposed = onSaveTransposed,
             // Only the studio version: the guitar track is a different recording, timed differently.
             audioPositionMs = {
                 mediaPlayer?.takeIf { isPlayingAudio && !useGuitarVersion }

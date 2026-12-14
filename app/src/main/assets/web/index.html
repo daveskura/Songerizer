@@ -275,7 +275,17 @@ function renderDetail() {
   `;
   $("playBtn").onclick = () => play(s);
   $("editBtn").onclick = () => startEdit(s);
-  wireTransposeControls($("detail"), s);
+  wireTransposeControls($("detail"), s, async (semitones) => {
+    try {
+      selected = await fetchJson("/api/songs/" + s.id + "/transpose", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ semitones })
+      });
+      renderDetail();
+    } catch (e) {
+      alert("Save failed: " + e.message);
+    }
+  });
 }
 $("newSongBtn").onclick = () => startNew();
 
