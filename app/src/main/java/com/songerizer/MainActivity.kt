@@ -59,7 +59,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -271,6 +271,10 @@ fun SongerizerApp(
     var currentScreen by remember { mutableStateOf<MenuOption?>(null) }
     var songToEdit by remember { mutableStateOf<Song?>(null) }
     var simonSelectedSong by remember { mutableStateOf<Song?>(null) }
+    // Songbook's list, search and scroll position, kept here so a trip to the full editor
+    // (Write A Song) and back lands in the same place. Fresh each time Songbook is entered
+    // from the menu.
+    var songbookList by remember { mutableStateOf(SongbookListState()) }
 
     when (currentScreen) {
         null -> MainMenuScreen(onSelect = { currentScreen = it }, modifier = modifier)
@@ -281,7 +285,11 @@ fun SongerizerApp(
             miniLmEmbedder = miniLmEmbedder,
             selectedSong = simonSelectedSong,
             onSelectedSongChange = { simonSelectedSong = it },
-            onBack = { currentScreen = null },
+            listState = songbookList,
+            onBack = {
+                songbookList = SongbookListState()
+                currentScreen = null
+            },
             onEditSong = { song ->
                 songToEdit = song
                 currentScreen = MenuOption.DYLAN
@@ -294,9 +302,17 @@ fun SongerizerApp(
             miniLmEmbedder = miniLmEmbedder,
             songToEdit = songToEdit,
             onBack = { editedSong ->
+                val openedFromSongbook = songToEdit
                 songToEdit = null
                 if (editedSong != null) {
+                    // Swap the edit into Songbook's list so it shows on Back.
+                    songbookList.songs = songbookList.songs.map { if (it.id == editedSong.id) editedSong else it }
                     simonSelectedSong = editedSong
+                    currentScreen = MenuOption.SIMON
+                } else if (openedFromSongbook != null) {
+                    // Deleted: back to Songbook's list, where it was, without the song.
+                    songbookList.songs = songbookList.songs.filter { it.id != openedFromSongbook.id }
+                    simonSelectedSong = null
                     currentScreen = MenuOption.SIMON
                 } else {
                     currentScreen = null
@@ -4948,25 +4964,28 @@ fun SongListScreen(
     miniLmEmbedder: () -> MiniLmEmbedder,
     selectedSong: Song?,
     onSelectedSongChange: (Song?) -> Unit,
+    listState: SongbookListState,
     onBack: () -> Unit,
     onEditSong: (Song) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var songs by remember { mutableStateOf<List<Song>>(emptyList()) }
+    // The list, search box and scroll position live in listState (held by the caller), so
+    // opening a song, either editor, and Back all return to the same spot in the list.
+    var songs by listState::songs
+    var searchPrompt by listState::searchPrompt
     var songCount by remember { mutableStateOf<Int?>(null) }
-    var searchPrompt by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
     var searchStatusMessage by remember { mutableStateOf<String?>(null) }
     var isEditingSelected by remember(selectedSong?.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    // Held up here, not inside the list, so it outlives opening a song (and editing it):
-    // Back returns to the same spot in the list instead of the top.
-    val listState = rememberLazyListState()
 
     LaunchedEffect(Unit) {
         songCount = statsRepository.getSongCount()
         // Default list: same as the ★↑ button (rank 1 first, then title; unranked last).
-        songs = songRepository.getAllSongs(RANK_ASC_ORDER)
+        if (!listState.loaded) {
+            songs = songRepository.getAllSongs(RANK_ASC_ORDER)
+            listState.loaded = true
+        }
     }
 
     fun runSemanticSearch() {
@@ -5067,7 +5086,7 @@ fun SongListScreen(
             Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
         }
 
-        LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
+        LazyColumn(state = listState.scroll, modifier = Modifier.weight(1f)) {
             items(songs) { song ->
                 val rank = song.rank.trim()
                 Row(
@@ -5148,6 +5167,14 @@ fun SongListScreen(
             ButtonHelpDialog(actions.map { it.glyph to it.description }) { showSortHelp = false }
         }
     }
+}
+
+/** Songbook's list as left: the songs shown, search text, scroll position. */
+class SongbookListState {
+    var songs by mutableStateOf<List<Song>>(emptyList())
+    var loaded = false
+    var searchPrompt by mutableStateOf("")
+    val scroll = LazyListState()
 }
 
 // Songbook row tint by rank: rank 1 red, through orange, yellow, green and blue, to rank 10
