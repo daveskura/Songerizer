@@ -9,6 +9,9 @@
   /* Viewing a song: lyrics/chords big enough to read at arm's length, like The Gig. */
   #detail .lyrics { font-size: 23px; line-height: 1.8; }
   #detail .chord-name { font-size: 0.9em; }
+  /* Rank tint (set per row in renderList); the selected row's highlight still wins. */
+  .song-list li.ranked:not(.active) { background: var(--rank-bg); }
+  .song-list li.ranked:not(.active):hover { background: color-mix(in srgb, var(--rank-bg), var(--text) 6%); }
 </style>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ctext y='19' font-size='19'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E">
 </head>
@@ -85,17 +88,33 @@ let allSongs = [];
 let selected = null;
 let editing = null;
 
+// Row tint by rank: rank 1 red, through orange, yellow, green and blue, to rank 10 purple.
+// Same hues as the tablet's Songbook list (MainActivity.kt RANK_HUES). Unranked: no tint.
+const RANK_HUES = [0, 25, 45, 60, 95, 140, 175, 200, 230, 270];
+function rankHue(rank) {
+  const n = parseInt((rank || "").trim(), 10);
+  return n >= 1 && n <= 10 && String(n) === (rank || "").trim() ? RANK_HUES[n - 1] : null;
+}
+
 function renderList(songs) {
   $("count").textContent = songs.length + " song(s)";
-  $("list").innerHTML = songs.map((s) => `
-    <li data-id="${s.id}" class="${selected && selected.id === s.id ? "active" : ""}">
+  // Keep the list where it was when it's redrawn (e.g. after saving an edit).
+  const scrollTop = $("list").scrollTop;
+  $("list").innerHTML = songs.map((s) => {
+    const rank = (s.rank || "").trim();
+    const hue = rankHue(rank);
+    return `
+    <li data-id="${s.id}" class="${selected && selected.id === s.id ? "active" : ""}${hue !== null ? " ranked" : ""}"
+        ${hue !== null ? `style="--rank-bg: hsl(${hue} 70% 55% / .22)"` : ""}>
       <span>
         <div class="title">${escapeHtml(s.title)}</div>
         <div class="artist">${escapeHtml(s.artist || "")}</div>
       </span>
-      <span class="meta">${s.tempoBpm ? Math.round(s.tempoBpm) + " bpm" : ""} ${formatDuration(s.durationMs)}</span>
+      <span class="meta">${rank ? "★" + escapeHtml(rank) + " " : ""}${s.tempoBpm ? Math.round(s.tempoBpm) + " bpm" : ""} ${formatDuration(s.durationMs)}</span>
     </li>
-  `).join("");
+  `;
+  }).join("");
+  $("list").scrollTop = scrollTop;
   [...$("list").children].forEach((li) => {
     li.onclick = () => selectSong(parseInt(li.dataset.id, 10));
   });

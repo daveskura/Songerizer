@@ -59,6 +59,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -4958,6 +4959,9 @@ fun SongListScreen(
     var searchStatusMessage by remember { mutableStateOf<String?>(null) }
     var isEditingSelected by remember(selectedSong?.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // Held up here, not inside the list, so it outlives opening a song (and editing it):
+    // Back returns to the same spot in the list instead of the top.
+    val listState = rememberLazyListState()
 
     LaunchedEffect(Unit) {
         songCount = statsRepository.getSongCount()
@@ -5063,13 +5067,14 @@ fun SongListScreen(
             Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
         }
 
-        LazyColumn(modifier = Modifier.weight(1f)) {
+        LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
             items(songs) { song ->
-                Text(
-                    text = song.title,
-                    fontSize = 21.sp,
+                val rank = song.rank.trim()
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(rankRowColor(rank) ?: Color.Transparent)
                         .clickable {
                             scope.launch {
                                 songRepository.updateLastViewed(song.id)
@@ -5077,7 +5082,17 @@ fun SongListScreen(
                             }
                         }
                         .padding(vertical = 8.dp, horizontal = 4.dp)
-                )
+                ) {
+                    Text(text = song.title, fontSize = 21.sp, modifier = Modifier.weight(1f))
+                    if (rank.isNotEmpty()) {
+                        Text(
+                            text = "★$rank",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 8.dp)
+                        )
+                    }
+                }
                 HorizontalDivider()
             }
             if (songs.isEmpty()) {
@@ -5133,6 +5148,16 @@ fun SongListScreen(
             ButtonHelpDialog(actions.map { it.glyph to it.description }) { showSortHelp = false }
         }
     }
+}
+
+// Songbook row tint by rank: rank 1 red, through orange, yellow, green and blue, to rank 10
+// purple; translucent so the title stays readable. Unranked (or anything else) gets none.
+// Same hues as the website's Songbook list (index.html rankHue).
+private val RANK_HUES = floatArrayOf(0f, 25f, 45f, 60f, 95f, 140f, 175f, 200f, 230f, 270f)
+
+private fun rankRowColor(rank: String): Color? {
+    val n = rank.trim().toIntOrNull()?.takeIf { it in 1..10 } ?: return null
+    return Color.hsv(RANK_HUES[n - 1], 0.7f, 0.9f).copy(alpha = 0.3f)
 }
 
 private data class SongListAction(val glyph: String, val description: String, val onClick: () -> Unit)
