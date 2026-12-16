@@ -49,15 +49,9 @@ object AppSettings {
         get() = prefs.getBoolean(KEY_AUTO_SCROLL_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_SCROLL_ENABLED, value).apply()
 
-    /** Whether Car Audio sends the line being sung to the car in place of the album name (CarLyrics). */
-    var carLyricsEnabled: Boolean
-        get() = prefs.getBoolean(KEY_CAR_LYRICS_ENABLED, false)
-        set(value) = prefs.edit().putBoolean(KEY_CAR_LYRICS_ENABLED, value).apply()
-
     private const val KEY_DISPLAY_NAME = "display_name"
     private const val KEY_ANTHROPIC_KEY = "anthropic_api_key"
     private const val KEY_SHARED_SONG_ID = "shared_song_id"
     private const val KEY_SHARED_SONG_AT = "shared_song_at"
     private const val KEY_AUTO_SCROLL_ENABLED = "auto_scroll_enabled"
-    private const val KEY_CAR_LYRICS_ENABLED = "car_lyrics_enabled"
 }
