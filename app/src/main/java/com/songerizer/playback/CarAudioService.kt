@@ -13,6 +13,7 @@ import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.songerizer.MainActivity
+import com.songerizer.data.local.AppSettings
 
 /**
  * Car Audio's player. Unlike DJ Bees (a bare MediaPlayer living inside its composable), playback
@@ -27,9 +28,11 @@ import com.songerizer.MainActivity
  */
 class CarAudioService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
+    private var lyricsTicker: CarLyrics.AlbumFieldTicker? = null
 
     override fun onCreate() {
         super.onCreate()
+        AppSettings.init(applicationContext)
         val player = ExoPlayer.Builder(this)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -42,6 +45,8 @@ class CarAudioService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .build()
         player.addListener(SkipBadTracks(player))
+        // The line being sung, in the album field the car displays (when turned on).
+        lyricsTicker = CarLyrics.AlbumFieldTicker(player).also { player.addListener(it) }
         val openApp = PendingIntent.getActivity(
             this,
             0,
@@ -57,6 +62,8 @@ class CarAudioService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onDestroy() {
+        lyricsTicker?.release()
+        lyricsTicker = null
         mediaSession?.run {
             player.release()
             release()

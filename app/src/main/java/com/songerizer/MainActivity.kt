@@ -174,6 +174,7 @@ import com.songerizer.data.repository.textSearch
 import com.songerizer.data.repository.StatsRepository
 import com.songerizer.ml.MiniLmEmbedder
 import com.songerizer.playback.CarAudioService
+import com.songerizer.playback.CarLyrics
 import com.songerizer.server.AppServerService
 import com.songerizer.server.AppServerState
 import com.songerizer.ui.theme.SongerizerTheme
@@ -1472,6 +1473,7 @@ private fun CarAudioScreen(
     var isBuffering by remember { mutableStateOf(false) }
     var playlistName by remember { mutableStateOf("") }
     var nowPlaying by remember { mutableStateOf(MediaMetadata.EMPTY) }
+    var lyricsToCar by remember { mutableStateOf(AppSettings.carLyricsEnabled) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
@@ -1529,9 +1531,12 @@ private fun CarAudioScreen(
             val playable = withContext(Dispatchers.IO) {
                 val audioDir = AudioDirSnapshot(context)
                 songs.mapNotNull { song ->
-                    val file = (if (isGuitarPlaylist) audioDir.findGuitarAudioFile(song.title, song.artist) else null)
-                        ?: audioDir.findAudioFile(song.title, song.artist)
-                    file?.let { song to it }
+                    val guitarFile = if (isGuitarPlaylist) audioDir.findGuitarAudioFile(song.title, song.artist) else null
+                    val file = guitarFile ?: audioDir.findAudioFile(song.title, song.artist) ?: return@mapNotNull null
+                    // Lyrics for the car's dash; a guitar track's timing doesn't match the full mix's.
+                    val lyricLines = if (guitarFile != null) emptyList()
+                    else CarLyrics.timedLines(songRepository.getWordTimings(song.id))
+                    CarAudioTrack(song, file, lyricLines)
                 }
             }
             isStarting = false
@@ -1545,8 +1550,8 @@ private fun CarAudioScreen(
                 return@launch
             }
             val ordered = if (shuffle) playable.shuffled() else playable
-            val items = ordered.mapIndexed { index, (song, file) ->
-                carAudioMediaItem(song, file, position = index + 1, total = ordered.size)
+            val items = ordered.mapIndexed { index, track ->
+                carAudioMediaItem(track, position = index + 1, total = ordered.size)
             }
             c.setPlaylistMetadata(MediaMetadata.Builder().setTitle(playlist.name).build())
             // Wraps around at either end, like DJ Bees' Prev/Next.
@@ -1621,6 +1626,7 @@ private fun CarAudioScreen(
                 Checkbox(checked = shuffle, onCheckedChange = null)
                 Text("Shuffle", fontSize = 16.sp)
             }
+            CarLyricsToggle(lyricsToCar, onChange = { lyricsToCar = it; AppSettings.carLyricsEnabled = it })
 
             statusMessage?.let {
                 Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
@@ -1653,6 +1659,16 @@ private fun CarAudioScreen(
             fontSize = 16.sp,
             modifier = Modifier.padding(bottom = 8.dp)
         )
+        // What the car is being sent in its album field -- the lyric line, when that's on.
+        nowPlaying.albumTitle?.toString()?.takeIf { it.isNotBlank() }?.let {
+            Text(
+                text = "Album field: $it",
+                fontSize = 14.sp,
+                color = Color.Gray,
+                modifier = Modifier.padding(bottom = 4.dp)
+            )
+        }
+        CarLyricsToggle(lyricsToCar, onChange = { lyricsToCar = it; AppSettings.carLyricsEnabled = it })
 
         statusMessage?.let {
             Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(bottom = 8.dp))
@@ -1720,18 +1736,41 @@ private fun CarAudioScreen(
     }
 }
 
+/** A song queued for Car Audio: its audio file and, if it has usable word timings, its sung lines. */
+private class CarAudioTrack(val song: Song, val file: File, val lyricLines: List<CarLyrics.Line>)
+
+/** Car Audio's "send the sung line to the car" checkbox (AppSettings.carLyricsEnabled). */
+@Composable
+private fun CarLyricsToggle(checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clickable { onChange(!checked) }
+            .padding(bottom = 8.dp)
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null)
+        Text("Lyrics on car display (in place of album)", fontSize = 16.sp)
+    }
+}
+
 /**
  * One Car Audio queue entry. This metadata is what the session publishes to the car over
  * Bluetooth. Anything left null here (notably cover art) is filled in by ExoPlayer from the
  * MP3's own ID3 tags. The URI is also stashed in requestMetadata for CarAudioService's
- * onAddMediaItems.
+ * onAddMediaItems, along with the track's lyric lines and real album for CarLyrics.
  */
-private fun carAudioMediaItem(song: Song, file: File, position: Int, total: Int): MediaItem {
-    val uri = file.toUri()
+private fun carAudioMediaItem(track: CarAudioTrack, position: Int, total: Int): MediaItem {
+    val song = track.song
+    val uri = track.file.toUri()
     return MediaItem.Builder()
         .setMediaId(song.id.toString())
         .setUri(uri)
-        .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
+        .setRequestMetadata(
+            MediaItem.RequestMetadata.Builder()
+                .setMediaUri(uri)
+                .setExtras(CarLyrics.toExtras(track.lyricLines, song.album))
+                .build()
+        )
         .setMediaMetadata(
             MediaMetadata.Builder()
                 .setTitle(song.title)
