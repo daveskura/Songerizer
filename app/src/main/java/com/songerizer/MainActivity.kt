@@ -1768,7 +1768,7 @@ private fun carAudioMediaItem(track: CarAudioTrack, position: Int, total: Int): 
         .setRequestMetadata(
             MediaItem.RequestMetadata.Builder()
                 .setMediaUri(uri)
-                .setExtras(CarLyrics.toExtras(track.lyricLines, song.album))
+                .setExtras(CarLyrics.toExtras(track.lyricLines, song.album, song.id.toString()))
                 .build()
         )
         .setMediaMetadata(
