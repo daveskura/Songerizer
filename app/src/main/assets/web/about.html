@@ -35,9 +35,9 @@
     <p class="sub" style="margin:0 0 12px">
       Want this on your own phone? Download TheSongsILove.apk below and install it (opening it
       prompts Android to let you install it &mdash; you may need to allow installs from this
-      source once). This copy starts empty, with none of this library's songs; add your own from
-      Songbook, and add an Anthropic (Claude) API key in Admin &gt; Settings if you want the
-      lyrics/chords and tagging features.
+      source once). This copy starts empty, with none of this library's songs. Add your own with
+      Search YouTube or Write A Song. Looking up lyrics is free; finding chords and filling in
+      album/genre tags need your own Anthropic (Claude) API key, added in Admin &gt; Settings.
     </p>
     <a href="/distribution/download" id="getAppBtn"><button>Download TheSongsILove.apk</button></a>
     <p id="getAppInfo" class="sub" style="margin:8px 0 0"></p>
@@ -46,49 +46,83 @@
 
 <script src="/app.js"></script>
 <script>
+// Keep in step with ABOUT_ENTRIES in MainActivity.kt.
 const ENTRIES = [
   {
     name: "Songbook",
-    description: "Songbook is the “serious about the catalog” one—every song lives here with " +
-      "scrollable lyrics and chords, plus the option to play MP3s if you want the audio " +
-      "version of “I swear I knew this already.”"
+    description: "Songbook is the “serious about the catalog” one—every song lives here with scrollable " +
+      "lyrics and chords, plus the option to play MP3s if you want the audio version of “I " +
+      "swear I knew this already.” Wrong key for your voice? Transpose it and pretend it was " +
+      "always that way."
   },
   {
     name: "Write A Song",
-    description: "Write A Song is for the “what if I just wrote one line?” moments. It’s where new " +
-      "song ideas go to be captured—lyrics and chords, no judgment, and definitely no " +
-      "pressure to become a hit."
+    description: "Write A Song is for the “what if I just wrote one line?” moments. It’s where new song " +
+      "ideas go to be captured—lyrics and chords, no judgment, and definitely no pressure to " +
+      "become a hit."
+  },
+  {
+    name: "Search YouTube",
+    description: "Search YouTube is the “content from the internet, but make it usable” wizard. Search by " +
+      "artist, title, partial lyrics, or paste a link—then save it as a song with its own MP3, " +
+      "so it can live on your mobile device where it belongs."
   },
   {
     name: "Playlist Maker",
-    description: "Playlist Maker is the “let’s pretend we’re organizing the universe” section. " +
-      "It builds sets of songs that belong together for… any reason. Sometimes it’s " +
-      "theme. Sometimes it’s vibes. Sometimes it’s because your brain said, “These " +
-      "should meet.”"
-  },
-  {
-    name: "Recording Studio",
-    description: "Recording Studio is the “I can do it myself” room. Record simple audio, save it " +
-      "as an MP3, and carry your musical brainwaves around like you’re in a documentary."
+    description: "Playlist Maker is the “let’s pretend we’re organizing the universe” section. It builds " +
+      "sets of songs that belong together for… any reason. Sometimes it’s theme. Sometimes it’s " +
+      "vibes. Sometimes it’s because your brain said, “These should meet.”"
   },
   {
     name: "DJ Bees",
-    description: "DJ Bees is the “content from the internet, but make it usable” wizard. Search on " +
-      "YouTube by artist, title, partial lyrics, and more—then convert to MP3 so it can " +
-      "live on your mobile device where it belongs."
+    description: "DJ Bees is the DJ who never takes a break and never takes requests from strangers. Pick " +
+      "a playlist and it plays straight through, shuffled if you like. Missing an MP3? It goes " +
+      "and finds one on YouTube, mid-set, without breaking a sweat."
+  },
+  {
+    name: "Car Audio",
+    description: "Car Audio (in the phone app only) is DJ Bees for the road. Pick a playlist and it plays " +
+      "over your car’s Bluetooth—song titles and artists show up on the dash, and the " +
+      "steering-wheel buttons skip, go back, play and pause, no phone-fiddling required. It " +
+      "only plays songs whose MP3s are already on the device."
   },
   {
     name: "The Gig",
     description: "The Gig is for when you’re the one playing. Pick a playlist as your set list and step " +
-      "through it song by song—lyrics and chords up front, auto-scroll on a tap, and the " +
-      "screen stays awake so it doesn’t go dark mid-verse. Tap ▶ to play the song along " +
-      "with you and the chords and lyrics scroll in time with it, just like Karaoke."
+      "through it song by song—lyrics and chords up front, auto-scroll on a tap, and the screen " +
+      "stays awake so it doesn’t go dark mid-verse. Tap ▶ to play the song along with you and " +
+      "the chords and lyrics scroll in time with it, just like Karaoke."
+  },
+  {
+    name: "Karaoke",
+    description: "Karaoke is for when the shower isn’t a big enough venue. Pick a playlist and sing along " +
+      "while the lyrics scroll with the music. Songs that have been lyric-synced light up each " +
+      "word as it’s sung and show the current chord, so the only thing left to get wrong is the " +
+      "singing."
+  },
+  {
+    name: "Recording Studio",
+    description: "Recording Studio is the “I can do it myself” room. Record yourself singing a song, keep " +
+      "up to two takes of each, add your own guitar backing track, and carry your musical " +
+      "brainwaves around like you’re in a documentary."
   },
   {
     name: "FHz",
     description: "FHz plays a plain sine-wave tone at any frequency you type in, fractions of a Hz " +
-      "included. Test one on demand, or queue up several and let it step through them " +
-      "on a timer while you listen."
+      "included. Save the ones you like with a note about why, and come back to them later."
+  },
+  {
+    name: "Shared",
+    description: "Shared is “here, look at my screen” without handing over your phone. Tap 📤 on a song, " +
+      "and anyone with the web page open on its Shared tab sees the lyrics and scrolls along " +
+      "with you. Chords optional, for the singers."
+  },
+  {
+    name: "Admin",
+    description: "Admin is the room with all the switches. Start the web server to use all this from a " +
+      "browser, add your Claude API key, sync lyrics to the music, fill in missing song " +
+      "details, or poke the database directly. Backups and restores are on the website’s Admin " +
+      "page."
   }
 ];
 

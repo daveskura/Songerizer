@@ -1,5 +1,26 @@
 # The Music I Love
 
+An Android app for keeping, playing and performing a personal song library:
+lyrics and chords, mp3s, playlists, karaoke and recording. It includes a web
+server, so most of it also works from a browser on another device.
+
+(The project and package are named *Songerizer*, `com.songerizer`.)
+
+| Screen | What it does | On the website |
+|---|---|---|
+| Songbook | Every song, with lyrics, chords and audio; search, rank, transpose | Yes |
+| Write A Song | Full song editor, for new songs and existing ones | In Songbook (New Song / Edit) |
+| Search YouTube | Find a video and save it as a song with an mp3 | Yes |
+| Playlist Maker | Build playlists; explore songs by meaning, genre, key, year, length, rank | Yes |
+| DJ Bees | Plays a playlist, downloading missing mp3s from YouTube | Yes |
+| Car Audio | Plays a playlist over the car's Bluetooth, with dash titles and wheel buttons | No |
+| The Gig | Steps through a set list while you perform | Yes |
+| Karaoke | Sing-along lyrics that follow the music | Yes |
+| Recording Studio | Record takes and guitar backing tracks | Yes |
+| FHz | Plays and saves test tones | Yes |
+| Admin | Web server, settings, lyric sync, metadata, SQL console | Yes, plus backup/restore and custom icons, but no server or lyric sync controls |
+| Shared | Shows the song someone is sharing (📤) | Website only |
+
 ## Building and installing
 
 Build and install the debug APK on a connected device/emulator:
@@ -7,6 +28,17 @@ Build and install the debug APK on a connected device/emulator:
 ```powershell
 .\gradlew.bat installDebug
 ```
+
+The Claude features (🎸 Find chords and descriptive tags) need an Anthropic API
+key. Either put it in `local.properties` (gitignored) before building:
+
+```properties
+ANTHROPIC_API_KEY=your-key-here
+```
+
+or add it later in the app under Admin -> Settings, which overrides the built-in
+one. **A key in `local.properties` is stored readable inside the debug APK**, so
+never give that APK to anyone; see [Sharing the app](#sharing-the-app).
 
 On-device lyric sync (below) needs the whisper.cpp source, a git submodule. After a
 fresh clone, fetch it once:
@@ -26,7 +58,46 @@ and it's seeded to the device on first run — see `LocalDatabase.kt`.
 `app/src/main/assets/songs.db` is generated and gitignored; don't edit or
 commit it. To ship a newer database, just update the repo-root `songs.db` and
 build. To update a device without reinstalling, `adb push songs.db` to
-`/sdcard/Android/data/com.songerizer/files/songs.db` (or use the Admin screen).
+`/sdcard/Android/data/com.songerizer/files/songs.db` and relaunch the app. That
+replaces the library on the device, so back it up first.
+
+## Sharing the app
+
+The `distribution` build is the one to give to other people: an empty library and
+no API key. It installs as a separate app (`com.songerizer.public`), so it can sit
+beside your own copy without touching its data. With the device connected:
+
+```powershell
+.\push_distribution.ps1
+```
+
+This builds it and copies it to the device, where your app's web server offers it
+as `TheSongsILove.apk` on the About page. Rerun it whenever you want to share a
+newer version.
+
+Its empty database is `app/src/distribution/assets/songs.db`. If the `songs` table
+gains columns or triggers, regenerate it from the repo-root `songs.db` (needs
+`pip install sqlite-vec`):
+
+```powershell
+python build_empty_seed_db.py
+```
+
+## The web server
+
+Tap **Start server** on the app's Admin screen, then open the **Web server**
+section there for the address (port 8080). It works over the same Wi-Fi or
+Tailscale. For a device with no network, choose **USB only** before starting, run
+`adb forward tcp:8080 tcp:8080` on the PC and open `http://localhost:8080`.
+
+**There is no password and no encryption.** Anyone who can reach the address can
+open Admin, and so download, change or replace the whole library. Only run it on a
+network you trust, and never expose it to the internet.
+
+**Shared:** tap 📤 on a song in the Songbook or The Gig, and the website's Shared
+page shows it. It's view-only and follows your scrolling and playback; each viewer
+can choose chords and lyrics or lyrics only. The "Shared from" name is set in
+Admin -> Settings.
 
 ## Pushing mp3 files to a device
 
@@ -35,11 +106,14 @@ of mp3s would blow up the app size and the git repo). Instead, the app looks
 for each song's mp3 in its app-specific external storage at:
 
 ```
-/sdcard/Android/data/com.songerizer/files/audio/<SanitizedTitle>.mp3
+/sdcard/Android/data/com.songerizer/files/audio/<Title>_<Artist>.mp3
 ```
 
-(see `AudioFiles.kt` — the filename is the song title with everything
-except letters and digits stripped, e.g. "All The Faces" -> `AllTheFaces.mp3`).
+The name is the song's title and artist with everything except letters and digits
+stripped, e.g. "Hallelujah" by Jeff Buckley -> `Hallelujah_JeffBuckley.mp3`. If
+there's no such file, or the song has no artist, the title alone is used
+(`Hallelujah.mp3`). Guitar backing tracks add `_guitar`
+(`Hallelujah_JeffBuckley_guitar.mp3`). See `AudioFiles.kt`.
 
 To push the mp3s after building/installing:
 
@@ -56,8 +130,7 @@ To push the mp3s after building/installing:
    ```
 
 This pushes every mp3 in `audio\` to the device's audio folder. It doesn't
-require a reinstall — rerun it any time the mp3 collection changes. (The Admin
-screen's backup/restore does the same over USB without a script.)
+require a reinstall — rerun it any time the mp3 collection changes.
 
 ### Typical workflow after a build
 
@@ -76,21 +149,22 @@ copy down:
 ```
 
 This writes `backups\songerizer-<timestamp>\` (gitignored) containing `songs.db`,
-`audio\`, `recordings\` and a `manifest.json`. It's a plain `adb pull` of each
+`audio\`, `recordings\` (`.m4a` takes, up to two per song) and a `manifest.json`. It's a plain `adb pull` of each
 file — nothing is zipped on the device first, so it stays fast on a large
 library. Every run is a full, independent copy.
 
-Alternatives:
+Alternatives, on the **website's** Admin page (the app's own Admin screen has no
+backup buttons):
 
-- **Admin screen -> "Download backup to a folder…"** — same folder layout, done
+- **"Download backup to a folder…"** — same folder layout, done
   from the browser (Chrome/Edge) over the in-app HTTP server. `backup_over_http.ps1`
   is the script form.
-- **Admin screen -> "Download backup .zip"** — a single zip. Slower for big
+- **"Download backup .zip"** — a single zip. Slower for big
   libraries because the device builds the whole zip on its own storage first.
 
 ### Restoring (PC -> device)
 
-From the Admin screen, with the server running:
+From the website's Admin page, with the server running:
 
 - **"Restore from a folder…"** — pick a `songerizer-<timestamp>` folder (from
   either backup route above). Each file is uploaded on its own; nothing is zipped,
@@ -225,6 +299,7 @@ page) pick which songs show and in what order:
 
 | Button | Shows |
 |---|---|
+| ★↑ | All songs by rank (1 first), then title; the list it opens on |
 | A→Z | All songs, by title |
 | NEW | Never-viewed songs first |
 | RCT | Most recently viewed first |
@@ -233,7 +308,29 @@ page) pick which songs show and in what order:
 | ★ ? | Unranked songs |
 
 On the website the search box narrows whichever list is selected (e.g. RCT plus
-"rain"). Ticking **Semantic search** searches by meaning instead.
+"rain"). Ticking **Semantic search** searches by meaning instead. In the app, a
+search lists songs containing the words first, then songs that match by meaning.
+
+## Playlists
+
+Playlist Maker's **Explore** finds songs by description and by genre, key, year,
+length or rank. Select some songs to find more like them, see which fit least, or
+save them as a playlist. This all runs on the device, without Claude.
+
+Four playlists keep themselves up to date: **All Songs** (every song with an mp3),
+**New Songs** (mp3 added in the last 7 days), **Songs With No MP3 File** and
+**Guitar Backing Tracks**.
+
+## Song metadata
+
+Admin -> **Enrich song metadata** (app or website) fills in details across the library:
+
+- **Technical properties**: bitrate, length and so on, read from each mp3.
+- **Tempo (BPM)**: worked out from the audio, for songs without one.
+- **Word density**: words per minute, a batch at a time. Needs Android 13+ with
+  on-device speech recognition.
+- **Descriptive tags**: album, genre, year, composer and so on, from Claude, 100
+  songs at a time. Uses your API key.
 
 ## Lyrics and chords
 
@@ -258,6 +355,11 @@ On the website the search box narrows whichever list is selected (e.g. RCT plus
 - **Editing only chords keeps lyric sync.** If a save changes chords, section
   labels or spacing but not the sung words, the word timings are kept and moved
   to match, so no re-sync is needed.
-- **Renaming a song saves it in place.** Saving under a new title or artist on
-  Search YouTube updates that song and renames its files, rather than adding a
-  second copy.
+- **Renaming a song saves it in place.** Changing the title or artist in a song
+  editor updates that song and renames its files. (Search YouTube only adds songs:
+  saving there under a new title or artist makes a new one.)
+- **Transposing** in the song view only changes what you see. In the Songbook,
+  **Save** stores the new chords and key; lyric sync is kept.
+- **📺 Find a better mp3** (Write A Song in the app; song editor on the website)
+  searches YouTube for a recording that matches the lyrics better and replaces the
+  song's mp3 with it, then queues a lyric re-sync.

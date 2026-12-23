@@ -488,56 +488,83 @@ private fun overridableIconPainter(iconKey: String?, @DrawableRes fallbackRes: I
 
 private data class AboutEntry(val name: String, val description: String)
 
+// Keep in step with ENTRIES in assets/web/about.html.
 private val ABOUT_ENTRIES = listOf(
     AboutEntry(
         "Songbook",
-        "Songbook is the “serious about the catalog” one—every song lives here with " +
-            "scrollable lyrics and chords, plus the option to play MP3s if you want the audio " +
-            "version of “I swear I knew this already.”"
+        "Songbook is the “serious about the catalog” one—every song lives here with scrollable " +
+            "lyrics and chords, plus the option to play MP3s if you want the audio version of “I " +
+            "swear I knew this already.” Wrong key for your voice? Transpose it and pretend it was " +
+            "always that way."
     ),
     AboutEntry(
         "Write A Song",
-        "Write A Song is for the “what if I just wrote one line?” moments. It’s where new " +
-            "song ideas go to be captured—lyrics and chords, no judgment, and definitely no " +
-            "pressure to become a hit."
+        "Write A Song is for the “what if I just wrote one line?” moments. It’s where new song " +
+            "ideas go to be captured—lyrics and chords, no judgment, and definitely no pressure to " +
+            "become a hit."
+    ),
+    AboutEntry(
+        "Search YouTube",
+        "Search YouTube is the “content from the internet, but make it usable” wizard. Search by " +
+            "artist, title, partial lyrics, or paste a link—then save it as a song with its own MP3, " +
+            "so it can live on your mobile device where it belongs."
     ),
     AboutEntry(
         "Playlist Maker",
-        "Playlist Maker is the “let’s pretend we’re organizing the universe” section. " +
-            "It builds sets of songs that belong together for… any reason. Sometimes it’s " +
-            "theme. Sometimes it’s vibes. Sometimes it’s because your brain said, “These " +
-            "should meet.”"
-    ),
-
-    AboutEntry(
-        "Recording Studio",
-        "Recording Studio is the “I can do it myself” room. Record simple audio, save it " +
-            "as an MP3, and carry your musical brainwaves around like you’re in a documentary."
+        "Playlist Maker is the “let’s pretend we’re organizing the universe” section. It builds " +
+            "sets of songs that belong together for… any reason. Sometimes it’s theme. Sometimes it’s " +
+            "vibes. Sometimes it’s because your brain said, “These should meet.”"
     ),
     AboutEntry(
         "DJ Bees",
-        "DJ Bees is the “content from the internet, but make it usable” wizard. Search on " +
-            "YouTube by artist, title, partial lyrics, and more—then convert to MP3 so it can " +
-            "live on your mobile device where it belongs."
+        "DJ Bees is the DJ who never takes a break and never takes requests from strangers. Pick " +
+            "a playlist and it plays straight through, shuffled if you like. Missing an MP3? It goes " +
+            "and finds one on YouTube, mid-set, without breaking a sweat."
     ),
     AboutEntry(
         "Car Audio",
-        "Car Audio is DJ Bees for the road. Pick a playlist and it plays over your car's " +
-            "Bluetooth—song titles and artists show up on the dash, and the steering-wheel " +
-            "buttons skip, go back, play and pause, no phone-fiddling required."
+        "Car Audio is DJ Bees for the road. Pick a playlist and it plays over your car’s " +
+            "Bluetooth—song titles and artists show up on the dash, and the steering-wheel buttons " +
+            "skip, go back, play and pause, no phone-fiddling required. It only plays songs whose " +
+            "MP3s are already on the device."
     ),
     AboutEntry(
         "The Gig",
-        "The Gig is for when you're the one playing. Pick a playlist as your set list and step " +
-            "through it song by song—lyrics and chords up front, auto-scroll on a tap, and the " +
-            "screen stays awake so it doesn't go dark mid-verse. Tap ▶ to play the song along " +
-            "with you and the chords and lyrics scroll in time with it, just like Karaoke."
+        "The Gig is for when you’re the one playing. Pick a playlist as your set list and step " +
+            "through it song by song—lyrics and chords up front, auto-scroll on a tap, and the screen " +
+            "stays awake so it doesn’t go dark mid-verse. Tap ▶ to play the song along with you and " +
+            "the chords and lyrics scroll in time with it, just like Karaoke."
+    ),
+    AboutEntry(
+        "Karaoke",
+        "Karaoke is for when the shower isn’t a big enough venue. Pick a playlist and sing along " +
+            "while the lyrics scroll with the music. Songs that have been lyric-synced light up each " +
+            "word as it’s sung and show the current chord, so the only thing left to get wrong is the " +
+            "singing."
+    ),
+    AboutEntry(
+        "Recording Studio",
+        "Recording Studio is the “I can do it myself” room. Record yourself singing a song, keep " +
+            "up to two takes of each, add your own guitar backing track, and carry your musical " +
+            "brainwaves around like you’re in a documentary."
     ),
     AboutEntry(
         "FHz",
         "FHz plays a plain sine-wave tone at any frequency you type in, fractions of a Hz " +
-            "included. Test one on demand, or queue up several and let it step through them " +
-            "on a timer while you listen."
+            "included. Save the ones you like with a note about why, and come back to them later."
+    ),
+    AboutEntry(
+        "Shared",
+        "Shared is “here, look at my screen” without handing over your phone. Tap 📤 on a song, " +
+            "and anyone with the web page open on its Shared tab sees the lyrics and scrolls along " +
+            "with you. Chords optional, for the singers."
+    ),
+    AboutEntry(
+        "Admin",
+        "Admin is the room with all the switches. Start the web server to use all this from a " +
+            "browser, add your Claude API key, sync lyrics to the music, fill in missing song " +
+            "details, or poke the database directly. Backups and restores are on the website’s Admin " +
+            "page."
     )
 )
 
