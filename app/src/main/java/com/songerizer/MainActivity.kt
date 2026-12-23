@@ -4048,6 +4048,10 @@ private fun PlaylistPickRow(song: Song, checked: Boolean, onToggle: () -> Unit) 
  * YouTube search now lives here rather than in DJ Bees (which became the DJ) -- this screen
  * is the only place that needs a found video: it searches, then lets you fill in/edit the
  * title, artist, capo and lyrics before saving the video's audio + those details as a song.
+ *
+ * With [replaceAudioFor] (Write A Song's "Find a better mp3"), it searches for that song straight
+ * away and a picked video replaces the song's mp3 instead of making a new song (ReplaceAudioPanel);
+ * [onAudioReplaced] then gets a line for the editor's status.
  */
 @Composable
 private fun RockyokieScreen(
@@ -4055,9 +4059,13 @@ private fun RockyokieScreen(
     einsteinRepository: EinsteinRepository,
     miniLmEmbedder: () -> MiniLmEmbedder,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    replaceAudioFor: Song? = null,
+    onAudioReplaced: (message: String) -> Unit = {}
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by remember {
+        mutableStateOf(replaceAudioFor?.let { listOf(it.title, it.artist).filter(String::isNotBlank).joinToString(" ") } ?: "")
+    }
     var results by remember { mutableStateOf<List<YouTubeSearchResult>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var searchStatusMessage by remember { mutableStateOf<String?>(null) }
@@ -4075,15 +4083,34 @@ private fun RockyokieScreen(
         }
     }
 
+    // Finding a better mp3: search for the song right away.
+    LaunchedEffect(Unit) {
+        if (replaceAudioFor != null && query.isNotBlank()) runSearch()
+    }
+
     val youTubeResult = selectedResult
+    if (youTubeResult != null && replaceAudioFor != null) {
+        ReplaceAudioPanel(
+            song = replaceAudioFor,
+            result = youTubeResult,
+            songRepository = songRepository,
+            onBack = { selectedResult = null },
+            onReplaced = onAudioReplaced,
+            modifier = modifier
+        )
+        return
+    }
     if (youTubeResult == null) {
         Column(modifier = modifier.fillMaxHeight()) {
             Text(
-                text = "Search YouTube",
+                text = if (replaceAudioFor != null) "Find a better mp3" else "Search YouTube",
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 8.dp)
+                modifier = Modifier.padding(bottom = if (replaceAudioFor != null) 0.dp else 8.dp)
             )
+            if (replaceAudioFor != null) {
+                CurrentMp3Line(replaceAudioFor, modifier = Modifier.padding(bottom = 8.dp))
+            }
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -4342,6 +4369,140 @@ private fun RockyokieScreen(
     }
 }
 
+/** "For <title> · current mp3 3:41" (or "no mp3 yet"), under Find a better mp3's heading. */
+@Composable
+private fun CurrentMp3Line(song: Song, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    var current by remember(song.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(song.id) {
+        current = withContext(Dispatchers.IO) {
+            val file = findAudioFile(context, song.title, song.artist)
+            when {
+                file == null -> "no mp3 yet"
+                else -> audioFileDurationSeconds(file)?.let { "current mp3 ${formatDuration(it)}" } ?: "current mp3"
+            }
+        }
+    }
+    Text(
+        text = "For \"${song.title}\"" + (current?.let { " · $it" } ?: ""),
+        fontSize = 14.sp,
+        color = Color.Gray,
+        modifier = modifier
+    )
+}
+
+/** Length of an audio file in seconds, or null if it can't be read. */
+private fun audioFileDurationSeconds(file: File): Long? = runCatching {
+    val retriever = android.media.MediaMetadataRetriever()
+    try {
+        retriever.setDataSource(file.absolutePath)
+        retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.div(1000)
+    } finally {
+        retriever.release()
+    }
+}.getOrNull()
+
+/**
+ * Find a better mp3, once a video is picked: watch it on YouTube to check it's the version the
+ * lyrics follow, then use it as [song]'s mp3. The download goes to the song's own artist-qualified
+ * file (replacing it only once complete, so a failed download leaves the old one), an old
+ * title-only file is removed unless another song shares that title, and the lyrics are queued to
+ * re-sync to the new recording.
+ */
+@Composable
+private fun ReplaceAudioPanel(
+    song: Song,
+    result: YouTubeSearchResult,
+    songRepository: SongRepository,
+    onBack: () -> Unit,
+    onReplaced: (message: String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isDownloading by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+
+    fun replace() {
+        val destination = audioFileFor(context, song.title, song.artist)
+        if (destination == null) {
+            statusMessage = "Couldn't work out a file name for this title."
+            return
+        }
+        isDownloading = true
+        statusMessage = null
+        scope.launch {
+            val previous = findAudioFile(context, song.title, song.artist)
+            downloadYouTubeAudio(result.url, destination)
+                .onSuccess {
+                    if (previous != null && previous.absolutePath != destination.absolutePath &&
+                        !songRepository.otherSongSharesFileTitle(song.id, song.title)
+                    ) {
+                        withContext(Dispatchers.IO) { previous.delete() }
+                    }
+                    // The old word timings follow the old recording; re-time the lyrics to this one.
+                    songRepository.requestLyricResync(song.id)
+                    if (LyricSyncJobs.isSupported) LyricSyncJobs.request(song.id)
+                    isDownloading = false
+                    onReplaced(
+                        "Replaced the mp3 with \"${result.title.ifBlank { result.url }}\". " +
+                            if (LyricSyncJobs.isSupported) "Re-syncing the lyrics to it." else "Run align_lyrics.py to re-sync the lyrics."
+                    )
+                }
+                .onFailure {
+                    isDownloading = false
+                    statusMessage = "Download failed: ${it.message}"
+                }
+        }
+    }
+
+    Column(modifier = modifier.fillMaxHeight()) {
+        Text(text = "Find a better mp3", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        CurrentMp3Line(song, modifier = Modifier.padding(bottom = 16.dp))
+        Text(text = result.title.ifBlank { result.url }, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        if (result.uploaderName.isNotBlank()) {
+            Text(
+                text = "${result.uploaderName}  •  ${formatDuration(result.durationSeconds)}  •  " +
+                    formatViewCount(result.viewCount),
+                fontSize = 14.sp
+            )
+        }
+        Text(
+            text = "Watch it first to check it's the version your lyrics follow. Using it replaces the " +
+                "song's current mp3 and re-syncs the lyrics to it.",
+            fontSize = 14.sp,
+            color = Color.Gray,
+            modifier = Modifier.padding(top = 16.dp)
+        )
+        if (isDownloading) {
+            Text("Downloading…", fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+        }
+        statusMessage?.let {
+            Text(text = it, color = Color(0xFFE57373), modifier = Modifier.padding(top = 8.dp))
+        }
+        Spacer(modifier = Modifier.weight(1f))
+        BottomActionBar(
+            onBack = onBack,
+            modifier = Modifier.padding(top = 8.dp),
+            actions = listOf(
+                IconAction(
+                    glyph = "⬇",
+                    description = "Use this as the song's mp3",
+                    enabled = !isDownloading,
+                    isLoading = isDownloading
+                ) { replace() },
+                IconAction(glyph = "▶", description = "Watch on YouTube", containerColor = Color(0xFFFF0000)) {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, result.url.toUri()))
+                    } catch (e: ActivityNotFoundException) {
+                        statusMessage = "No browser or YouTube app installed to open this link"
+                    }
+                }
+            )
+        )
+    }
+}
+
 @Composable
 private fun PlaceholderScreen(title: String, onBack: () -> Unit, modifier: Modifier = Modifier) {
     Column(modifier = modifier.fillMaxHeight()) {
@@ -4399,6 +4560,9 @@ private fun DylanScreen(
     var showChordFinder by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var isDeleting by remember { mutableStateOf(false) }
+    // Showing Search YouTube in place of the form to find a better mp3 -- inside this screen, so
+    // unsaved edits are still here on the way back.
+    var findingAudio by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     // Lyric-to-audio sync status line: refreshed after each save (edited lyrics make the old
     // timings stale) and live while LyricSyncJobs works on this song.
@@ -4423,6 +4587,25 @@ private fun DylanScreen(
                 .onFailure { statusMessage = it.message ?: "Lyrics lookup failed" }
             isFetchingLyrics = false
         }
+    }
+
+    // The saved song, since its files are named for its saved title and artist.
+    val songForAudio = savedSong
+    if (findingAudio && songForAudio != null) {
+        RockyokieScreen(
+            songRepository = songRepository,
+            einsteinRepository = einsteinRepository,
+            miniLmEmbedder = miniLmEmbedder,
+            onBack = { findingAudio = false },
+            replaceAudioFor = songForAudio,
+            onAudioReplaced = { message ->
+                findingAudio = false
+                statusMessage = message
+                lyricSyncRefresh++
+            },
+            modifier = modifier
+        )
+        return
     }
 
     if (showChordFinder) {
@@ -4571,6 +4754,12 @@ private fun DylanScreen(
                             if (LyricSyncJobs.isSupported) LyricSyncJobs.request(songId)
                             lyricSyncRefresh++
                         }
+                    }
+                )
+                add(
+                    IconAction(glyph = "📺", description = "Find a better mp3 on YouTube") {
+                        statusMessage = null
+                        findingAudio = true
                     }
                 )
             }
