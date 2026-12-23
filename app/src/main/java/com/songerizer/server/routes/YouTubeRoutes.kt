@@ -7,6 +7,11 @@ import com.songerizer.data.local.findGuitarAudioFile
 import com.songerizer.data.remote.YouTubeSearchResult
 import com.songerizer.data.remote.downloadYouTubeAudio
 import com.songerizer.data.remote.searchYouTube
+import com.songerizer.data.remote.audioFileDurationSeconds
+import com.songerizer.data.remote.replaceSongAudio
+import com.songerizer.lyricsync.LyricSyncJobs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.songerizer.data.repository.EinsteinRepository
 import com.songerizer.data.repository.SongRepository
 import com.songerizer.ml.MiniLmEmbedder
@@ -16,7 +21,7 @@ import org.json.JSONObject
 
 /**
  * `/api/youtube*` -- Rockyokie's search-and-save, plus Kasem's on-demand fallback download for
- * a queued song with no local audio yet. Wraps the same NewPipe-based search/download the native
+ * a queued song with no local audio yet, and the web editor's "Find a better mp3". Wraps the same NewPipe-based search/download the native
  * screens use (see YouTubeSearch.kt / YouTubeDownloader.kt) -- no re-implementation, so behavior
  * (retryable/resumable download, best-audio-stream selection) stays identical.
  */
@@ -78,6 +83,29 @@ class YouTubeRoutes(
         } else {
             JSONObject().put("ok", false).put("message", result.exceptionOrNull()?.message ?: "download failed")
         }
+    }
+
+    /** Find a better mp3's header: whether song [id] has an mp3, and how long it is. */
+    fun audioInfo(id: Int): JSONObject = runBlocking {
+        val song = songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
+        val file = findAudioFile(context, song.title, song.artist)
+        JSONObject()
+            .put("hasAudio", file != null)
+            .put("durationSeconds", file?.let { withContext(Dispatchers.IO) { audioFileDurationSeconds(it) } } ?: JSONObject.NULL)
+    }
+
+    /**
+     * The web editor's "Find a better mp3": makes [body]'s `url` song [id]'s mp3 (replaceSongAudio
+     * -- same as the native editor's 📺, re-syncing the lyrics included).
+     */
+    fun replaceAudio(id: Int, body: JSONObject): JSONObject = runBlocking {
+        val url = body.optString("url").trim()
+        require(url.isNotEmpty()) { "url is required" }
+        val song = songRepository.getById(id) ?: throw IllegalArgumentException("no such song: $id")
+        replaceSongAudio(context, songRepository, song, url).fold(
+            onSuccess = { JSONObject().put("ok", true).put("resyncing", LyricSyncJobs.isSupported) },
+            onFailure = { JSONObject().put("ok", false).put("message", "Download failed: ${it.message}") }
+        )
     }
 }
 

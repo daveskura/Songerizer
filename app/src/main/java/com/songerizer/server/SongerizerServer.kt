@@ -227,6 +227,15 @@ class SongerizerServer(
         SONG_FETCH_AUDIO_REGEX.matchEntire(path)?.let { m ->
             if (method == "POST") return writeJson(output, 200, youTubeRoutes.fetchAudioForSong(m.groupValues[1].toInt()))
         }
+        // Find a better mp3 (rockyokie.html?replace=<id>, from the web editor).
+        SONG_AUDIO_INFO_REGEX.matchEntire(path)?.let { m ->
+            if (method == "GET") return writeJson(output, 200, youTubeRoutes.audioInfo(m.groupValues[1].toInt()))
+        }
+        SONG_REPLACE_AUDIO_REGEX.matchEntire(path)?.let { m ->
+            if (method == "POST") {
+                return writeJson(output, 200, youTubeRoutes.replaceAudio(m.groupValues[1].toInt(), bodyJson(req, input, output)))
+            }
+        }
         SONG_WORD_TIMINGS_REGEX.matchEntire(path)?.let { m ->
             if (method == "GET") return writeJson(output, 200, songRoutes.wordTimings(m.groupValues[1].toInt()))
         }
@@ -751,6 +760,8 @@ class SongerizerServer(
         private val ENRICH_ROUTE_REGEX = Regex("^/api/admin/enrich/([a-z-]+)/(start|status|cancel)$")
         private val REEMBED_ROUTE_REGEX = Regex("^/api/songs/reembed/(start|status|cancel)$")
         private val SONG_FETCH_AUDIO_REGEX = Regex("^/api/songs/(\\d+)/fetch-audio$")
+        private val SONG_AUDIO_INFO_REGEX = Regex("^/api/songs/(\\d+)/audio-info$")
+        private val SONG_REPLACE_AUDIO_REGEX = Regex("^/api/songs/(\\d+)/replace-audio$")
         private val SONG_WORD_TIMINGS_REGEX = Regex("^/api/songs/(\\d+)/word-timings$")
         private val SONG_LYRIC_SYNC_REGEX = Regex("^/api/songs/(\\d+)/lyric-sync$")
         private val SONG_TRANSPOSE_REGEX = Regex("^/api/songs/(\\d+)/transpose$")

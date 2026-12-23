@@ -232,6 +232,19 @@ async function deleteEditingSong() {
   }
 }
 
+// 📺 Find a better mp3: over to Search YouTube for this song (it comes back to this editor).
+function editorIsDirty() {
+  const e = editing;
+  return $("editTitle").value.trim() !== e.title.trim() || $("editArtist").value.trim() !== e.artist.trim() ||
+    $("editCapo").value.trim() !== e.capo.trim() || $("editRank").value.trim() !== e.rank.trim() ||
+    $("editContent").value !== e.content;
+}
+function findBetterMp3() {
+  if (!editing || !editing.id) return;
+  if (editorIsDirty() && !confirm("You have unsaved changes. Leave without saving them?")) return;
+  location.href = "/rockyokie.html?replace=" + editing.id;
+}
+
 function cancelEdit() {
   const wasEditingId = editing && editing.id;
   editing = null;
@@ -262,6 +275,7 @@ function renderDetail() {
         <button id="saveBtn">💾 ${e.id ? "Update" : "Save"}</button>
         <button id="cancelBtn" class="secondary">Cancel</button>
         ${e.id ? `<button id="resyncBtn" class="secondary" title="Sync lyrics to audio: works out when each word is sung, for the karaoke highlight. Use after changing the lyrics or mp3, or if the highlight drifts. Runs on the tablet.">⏱ Sync lyrics to audio</button>` : ""}
+        ${e.id ? `<button id="betterMp3Btn" class="secondary" title="Search YouTube for a recording that better matches these lyrics, and use it as the song's mp3">📺 Find a better mp3</button>` : ""}
         ${e.id ? `<button id="deleteBtn" class="danger">🗑 Delete</button>` : ""}
       </div>
       ${e.id ? `<div class="sub" id="syncStatus" style="margin-top:6px"></div>` : ""}
@@ -272,6 +286,7 @@ function renderDetail() {
     if (e.id) {
       $("deleteBtn").onclick = () => deleteEditingSong();
       $("resyncBtn").onclick = () => lyricSync(e.id, "POST");
+      $("betterMp3Btn").onclick = () => findBetterMp3();
       lyricSync(e.id, "GET");
     }
     return;
@@ -345,7 +360,29 @@ $("q").addEventListener("input", () => {
 });
 $("semantic").addEventListener("change", runQuery);
 
-refreshList().catch((e) => { $("count").textContent = "Error: " + e.message; });
+refreshList().then(openFromAddress).catch((e) => { $("count").textContent = "Error: " + e.message; });
+
+// /?song=<id> opens that song; &edit=1 opens its editor -- where Find a better mp3 comes back to,
+// with the outcome (left in sessionStorage) shown under the form.
+async function openFromAddress() {
+  const params = new URLSearchParams(location.search);
+  const id = parseInt(params.get("song"), 10);
+  if (!id) return;
+  history.replaceState(null, "", "/");
+  try {
+    await selectSong(id);
+  } catch (e) {
+    return;
+  }
+  if (params.get("edit") !== "1" || !selected) return;
+  startEdit(selected);
+  const note = sessionStorage.getItem("editorNote");
+  sessionStorage.removeItem("editorNote");
+  if (note) {
+    $("editMsg").className = "msg ok";
+    $("editMsg").textContent = note;
+  }
+}
 </script>
 </body>
 </html>

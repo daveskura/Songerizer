@@ -161,6 +161,8 @@ import com.songerizer.ui.ChordFinderDialog
 import com.songerizer.data.remote.YouTubeSearchResult
 import com.songerizer.data.remote.downloadYouTubeAudio
 import com.songerizer.data.remote.searchYouTube
+import com.songerizer.data.remote.audioFileDurationSeconds
+import com.songerizer.data.remote.replaceSongAudio
 import com.songerizer.data.repository.DynamicPlaylists
 import com.songerizer.data.repository.EinsteinRepository
 import com.songerizer.lyricsync.LyricSyncJobs
@@ -4391,23 +4393,10 @@ private fun CurrentMp3Line(song: Song, modifier: Modifier = Modifier) {
     )
 }
 
-/** Length of an audio file in seconds, or null if it can't be read. */
-private fun audioFileDurationSeconds(file: File): Long? = runCatching {
-    val retriever = android.media.MediaMetadataRetriever()
-    try {
-        retriever.setDataSource(file.absolutePath)
-        retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.div(1000)
-    } finally {
-        retriever.release()
-    }
-}.getOrNull()
-
 /**
  * Find a better mp3, once a video is picked: watch it on YouTube to check it's the version the
- * lyrics follow, then use it as [song]'s mp3. The download goes to the song's own artist-qualified
- * file (replacing it only once complete, so a failed download leaves the old one), an old
- * title-only file is removed unless another song shares that title, and the lyrics are queued to
- * re-sync to the new recording.
+ * lyrics follow, then use it as [song]'s mp3 (replaceSongAudio, which also queues the lyrics to
+ * re-sync to the new recording).
  */
 @Composable
 private fun ReplaceAudioPanel(
@@ -4424,25 +4413,11 @@ private fun ReplaceAudioPanel(
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
     fun replace() {
-        val destination = audioFileFor(context, song.title, song.artist)
-        if (destination == null) {
-            statusMessage = "Couldn't work out a file name for this title."
-            return
-        }
         isDownloading = true
         statusMessage = null
         scope.launch {
-            val previous = findAudioFile(context, song.title, song.artist)
-            downloadYouTubeAudio(result.url, destination)
+            replaceSongAudio(context, songRepository, song, result.url)
                 .onSuccess {
-                    if (previous != null && previous.absolutePath != destination.absolutePath &&
-                        !songRepository.otherSongSharesFileTitle(song.id, song.title)
-                    ) {
-                        withContext(Dispatchers.IO) { previous.delete() }
-                    }
-                    // The old word timings follow the old recording; re-time the lyrics to this one.
-                    songRepository.requestLyricResync(song.id)
-                    if (LyricSyncJobs.isSupported) LyricSyncJobs.request(song.id)
                     isDownloading = false
                     onReplaced(
                         "Replaced the mp3 with \"${result.title.ifBlank { result.url }}\". " +
