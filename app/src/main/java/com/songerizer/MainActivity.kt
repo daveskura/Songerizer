@@ -656,6 +656,8 @@ private fun AdminScreen(
     val enrichmentStatuses by EnrichmentJobs.statuses.collectAsState()
     var wordDensityBatchSize by rememberSaveable { mutableStateOf("5") }
 
+    val pageScroll = rememberScrollState()
+
     fun runSql() {
         if (sql.isBlank() || queryRunning) return
         queryRunning = true
@@ -667,327 +669,329 @@ private fun AdminScreen(
     }
 
     Column(modifier = modifier.fillMaxHeight()) {
-        Text(
-            text = "Admin",
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(bottom = 8.dp)
-        )
-        Text(
-            text = "Query songs.db directly. SELECT / WITH / PRAGMA / EXPLAIN return rows; " +
-                "anything else runs as a statement.",
-            fontSize = 14.sp,
-            modifier = Modifier.padding(bottom = 12.dp)
-        )
-
-        OutlinedTextField(
-            value = sql,
-            onValueChange = { sql = it },
-            label = { Text("SQL") },
-            textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
-            minLines = 2,
-            maxLines = 6,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-        )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(bottom = 8.dp)
-        ) {
-            Button(onClick = { runSql() }, enabled = sql.isNotBlank() && !queryRunning) { Text("Run") }
-            if (queryRunning) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-            }
-        }
-
-        when (val result = outcome) {
-            is SqlOutcome.Failure -> Text(
-                text = result.text,
-                color = Color(0xFFE53935),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 13.sp,
+        Column(modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(pageScroll)) {
+            Text(
+                text = "Admin",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(bottom = 8.dp)
             )
-            is SqlOutcome.Message -> Text(
-                text = result.text,
-                color = Color(0xFF43A047),
+            Text(
+                text = "Query songs.db directly. SELECT / WITH / PRAGMA / EXPLAIN return rows; " +
+                    "anything else runs as a statement.",
                 fontSize = 14.sp,
-                modifier = Modifier.padding(bottom = 8.dp)
+                modifier = Modifier.padding(bottom = 12.dp)
             )
-            is SqlOutcome.Rows -> SqlResultView(
-                rows = result,
-                modifier = Modifier.weight(1f).fillMaxWidth()
-            )
-            null -> Unit
-        }
 
-        if (outcome !is SqlOutcome.Rows) Spacer(modifier = Modifier.weight(1f))
-
-        Text(
-            text = if (showServer) "▾ Web server" else "▸ Web server",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFF64B5F6),
-            modifier = Modifier
-                .clickable { showServer = !showServer }
-                .padding(vertical = 6.dp)
-        )
-        if (showServer) {
-            Text(
-                text = "Serves the whole app (browse/play/search/playlists/FHz, plus this Admin " +
-                    "console) to a browser on another device -- same WiFi, or over Tailscale " +
-                    "from anywhere. No TLS here, so only run it on a trusted network or an " +
-                    "already-encrypted overlay like Tailscale. Choose \"USB only\" for a device " +
-                    "with no network: the server listens on loopback and you reach it with " +
-                    "`adb forward tcp:8080 tcp:8080`.",
-                fontSize = 12.sp,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-            Row(modifier = Modifier.padding(bottom = 8.dp)) {
-                FilterChip(
-                    selected = !usbOnly,
-                    onClick = { usbOnly = false },
-                    enabled = !running,
-                    label = { Text("WiFi / network") }
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                FilterChip(
-                    selected = usbOnly,
-                    onClick = { usbOnly = true },
-                    enabled = !running,
-                    label = { Text("USB only (adb forward)") }
-                )
-            }
-            Text(
-                text = if (running) "● Server running" else "○ Server stopped",
-                color = if (running) Color(0xFF43A047) else Color.Gray,
-                fontSize = 13.sp,
-                fontFamily = FontFamily.Monospace
-            )
-            if (running) {
-                if (serverAddresses.isEmpty()) {
-                    Text("Resolving address…", fontSize = 12.sp, color = Color.Gray)
-                } else {
-                    Text(
-                        "Connect from a browser at:",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                    serverAddresses.forEach { address ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            SelectionContainer(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = address,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.padding(vertical = 1.dp)
-                                )
-                            }
-                            TextButton(onClick = {
-                                val sharedUrl = "$address/shared.html"
-                                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                                    as android.content.ClipboardManager
-                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Shared song URL", sharedUrl))
-                                android.widget.Toast.makeText(context, "Copied $sharedUrl", android.widget.Toast.LENGTH_SHORT).show()
-                            }) {
-                                Text("Copy URL", fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-            }
-            error?.let {
-                Text(
-                    text = "Error: $it",
-                    color = Color(0xFFE53935),
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-        }
-
-        Text(
-            text = if (showSettings) "▾ Settings" else "▸ Settings",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFF64B5F6),
-            modifier = Modifier
-                .clickable { showSettings = !showSettings }
-                .padding(vertical = 6.dp)
-        )
-        if (showSettings) {
             OutlinedTextField(
-                value = displayNameField,
-                onValueChange = { displayNameField = it },
-                label = { Text("Display name") },
-                singleLine = true,
+                value = sql,
+                onValueChange = { sql = it },
+                label = { Text("SQL") },
+                textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                minLines = 2,
+                maxLines = 6,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
             )
-            Text(
-                text = "Used for the \"Shared From …\" page in the web UI.",
-                fontSize = 12.sp,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.padding(bottom = 8.dp)
-            )
-            Button(onClick = {
-                AppSettings.displayName = displayNameField.trim()
-                settingsMessage = "Display name saved."
-            }) { Text("Save name") }
-
-            OutlinedTextField(
-                value = anthropicKeyField,
-                onValueChange = { anthropicKeyField = it },
-                label = { Text("Anthropic API key override (blank = keep current)") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp)
-            )
-            Button(onClick = {
-                if (anthropicKeyField.isNotBlank()) AppSettings.anthropicApiKeyOverride = anthropicKeyField.trim()
-                anthropicKeyField = ""
-                settingsMessage = "Key saved."
-            }) { Text("Save key") }
-            Text(
-                text = "Anthropic: " + (if (AppSettings.anthropicApiKeyOverride != null) "custom" else "build default"),
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-            settingsMessage?.let {
-                Text(text = it, color = Color(0xFF43A047), fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-            }
-            Text(
-                text = "Custom icon uploads are in admin.html (open the web server above in a browser).",
-                fontSize = 12.sp,
-                color = Color.Gray,
-                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
-            )
-        }
-
-        Text(
-            text = if (showEnrichment) "▾ Enrich song metadata" else "▸ Enrich song metadata",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFF64B5F6),
-            modifier = Modifier
-                .clickable { showEnrichment = !showEnrichment }
-                .padding(vertical = 6.dp)
-        )
-        if (showEnrichment) {
-            Text(
-                text = "Technical properties (bitrate, sample rate, channels, duration, file " +
-                    "size) are read straight off each song's local mp3 -- fast, no network, " +
-                    "so the whole library is reprocessed every tap. Tempo (BPM) is estimated " +
-                    "by decoding and analyzing the audio itself, so it's slower, and only " +
-                    "processes songs without a tempo yet, so tap it again after adding new " +
-                    "songs rather than to redo the whole library. Descriptive tags (album, " +
-                    "genre, year, composer, etc.) come from Claude, 100 songs at a time to " +
-                    "stay within rate limits -- tap again to keep going through the rest of " +
-                    "the library. Word density (words/min) runs on-device speech recognition " +
-                    "over a sample of each song and stores words heard per minute as its own " +
-                    "metric -- a coarse, genre-blind signal (handy for flagging rap-heavy or " +
-                    "instrumental tracks), not a literal lyric count, and needs Android 13+ " +
-                    "with on-device speech recognition available. It's slow enough (several seconds per chunk of each song) that " +
-                    "a full library can take hours, so it only processes a batch of songs per " +
-                    "tap -- set how many below, and tap again later to keep going.",
-                fontSize = 12.sp,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-            EnrichmentPassRow(
-                label = "Fill technical properties",
-                jobKey = "technical",
-                status = enrichmentStatuses["technical"] ?: EnrichmentStatus(),
-                onStart = { EnrichmentJobs.start("technical") { onProgress, shouldStop -> MetadataEnrichment.runTechnical(context, songRepository, onProgress, shouldStop) } }
-            )
-            EnrichmentPassRow(
-                label = "Detect tempo (BPM)",
-                jobKey = "tempo",
-                status = enrichmentStatuses["tempo"] ?: EnrichmentStatus(),
-                onStart = { EnrichmentJobs.start("tempo") { onProgress, shouldStop -> MetadataEnrichment.runTempo(context, songRepository, onProgress, shouldStop) } }
-            )
-            EnrichmentControlsRow(
-                jobKey = "word-density",
-                status = enrichmentStatuses["word-density"] ?: EnrichmentStatus()
             ) {
-                val wordDensityStatus = enrichmentStatuses["word-density"] ?: EnrichmentStatus()
-                OutlinedTextField(
-                    value = wordDensityBatchSize,
-                    onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) wordDensityBatchSize = it },
-                    label = { Text("Songs") },
-                    singleLine = true,
-                    enabled = !wordDensityStatus.running,
-                    modifier = Modifier.width(90.dp)
-                )
-                Button(
-                    onClick = {
-                        val limit = wordDensityBatchSize.toIntOrNull()?.coerceAtLeast(1) ?: 5
-                        EnrichmentJobs.start("word-density") { onProgress, shouldStop ->
-                            MetadataEnrichment.runWordDensity(context, songRepository, onProgress, shouldStop, limit)
-                        }
-                    },
-                    enabled = !wordDensityStatus.running
-                ) { Text("Detect word density (words/min)") }
+                Button(onClick = { runSql() }, enabled = sql.isNotBlank() && !queryRunning) { Text("Run") }
+                if (queryRunning) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                }
             }
-            TextButton(
-                onClick = {
-                    sql = "SELECT title, artist, word_count, word_density_wpm FROM songs " +
-                        "WHERE word_density_wpm IS NOT NULL ORDER BY word_density_wpm DESC"
-                    runSql()
-                },
-                modifier = Modifier.padding(bottom = 4.dp)
-            ) { Text("View word-density results (jumps to the SQL box above)") }
-            EnrichmentPassRow(
-                label = "Fetch descriptive tags via Claude",
-                jobKey = "descriptive-tags",
-                status = enrichmentStatuses["descriptive-tags"] ?: EnrichmentStatus(),
-                onStart = { EnrichmentJobs.start("descriptive-tags") { onProgress, shouldStop -> MetadataEnrichment.runDescriptiveTags(songRepository, onProgress, shouldStop) } }
-            )
-        }
 
-        Text(
-            text = if (showLyricSync) "▾ Lyric sync" else "▸ Lyric sync",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFF64B5F6),
-            modifier = Modifier
-                .clickable { showLyricSync = !showLyricSync }
-                .padding(vertical = 6.dp)
-        )
-        if (showLyricSync) {
+            when (val result = outcome) {
+                is SqlOutcome.Failure -> Text(
+                    text = result.text,
+                    color = Color(0xFFE53935),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                is SqlOutcome.Message -> Text(
+                    text = result.text,
+                    color = Color(0xFF43A047),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                is SqlOutcome.Rows -> SqlResultView(
+                    rows = result,
+                    // Fixed height: its LazyColumn can't be measured unbounded inside the scrolling page.
+                    modifier = Modifier.height(360.dp).fillMaxWidth()
+                )
+                null -> Unit
+            }
+
             Text(
-                text = if (!LyricSyncJobs.isSupported) {
-                    "On-device lyric sync isn't built into this copy of the app (it needs a 64-bit " +
-                        "device and a build with whisper.cpp). Use align_lyrics.py on the PC instead."
-                } else {
-                    "Works out when each lyric word is sung, for the karaoke highlight and scrolling, " +
-                        "by listening to each song's mp3 on this device. Roughly a minute or two per " +
-                        "song, so a whole library takes hours -- keep the app open meanwhile. Songs " +
-                        "already synced re-sync by themselves when their lyrics or mp3 change; this " +
-                        "button also does the ones never synced. The first run downloads the speech " +
-                        "model (~${com.songerizer.lyricsync.WhisperModel.APPROX_MB} MB)."
-                },
-                fontSize = 12.sp,
-                modifier = Modifier.padding(bottom = 8.dp)
+                text = (if (showServer) "▾ Web server" else "▸ Web server") + (if (running) " (running)" else ""),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF64B5F6),
+                modifier = Modifier
+                    .clickable { showServer = !showServer }
+                    .padding(vertical = 6.dp)
             )
-            if (LyricSyncJobs.isSupported) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(bottom = 4.dp)
-                ) {
-                    Button(
-                        onClick = { lyricSyncScope.launch { lyricSyncQueuedMessage = "Queued ${LyricSyncJobs.requestAllOutOfDate()} song(s)." } },
-                        enabled = !lyricSyncStatus.running
-                    ) { Text("Sync all out-of-date songs") }
-                    if (lyricSyncStatus.running) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        TextButton(onClick = { LyricSyncJobs.cancel() }) { Text("Cancel") }
+            if (showServer) {
+                Text(
+                    text = "Serves the whole app (browse/play/search/playlists/FHz, plus this Admin " +
+                        "console) to a browser on another device -- same WiFi, or over Tailscale " +
+                        "from anywhere. No TLS here, so only run it on a trusted network or an " +
+                        "already-encrypted overlay like Tailscale. Choose \"USB only\" for a device " +
+                        "with no network: the server listens on loopback and you reach it with " +
+                        "`adb forward tcp:8080 tcp:8080`.",
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                Row(modifier = Modifier.padding(bottom = 8.dp)) {
+                    FilterChip(
+                        selected = !usbOnly,
+                        onClick = { usbOnly = false },
+                        enabled = !running,
+                        label = { Text("WiFi / network") }
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    FilterChip(
+                        selected = usbOnly,
+                        onClick = { usbOnly = true },
+                        enabled = !running,
+                        label = { Text("USB only (adb forward)") }
+                    )
+                }
+                Text(
+                    text = if (running) "● Server running" else "○ Server stopped",
+                    color = if (running) Color(0xFF43A047) else Color.Gray,
+                    fontSize = 13.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                if (running) {
+                    if (serverAddresses.isEmpty()) {
+                        Text("Resolving address…", fontSize = 12.sp, color = Color.Gray)
+                    } else {
+                        Text(
+                            "Connect from a browser at:",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                        serverAddresses.forEach { address ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                SelectionContainer(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = address,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.padding(vertical = 1.dp)
+                                    )
+                                }
+                                TextButton(onClick = {
+                                    val sharedUrl = "$address/shared.html"
+                                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                        as android.content.ClipboardManager
+                                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Shared song URL", sharedUrl))
+                                    android.widget.Toast.makeText(context, "Copied $sharedUrl", android.widget.Toast.LENGTH_SHORT).show()
+                                }) {
+                                    Text("Copy URL", fontSize = 12.sp)
+                                }
+                            }
+                        }
                     }
                 }
-                val text = if (lyricSyncStatus.running) {
-                    "\"${lyricSyncStatus.songTitle ?: "…"}\": ${lyricSyncStatus.step ?: "starting"}" +
-                        (if (lyricSyncStatus.queued > 0) " -- ${lyricSyncStatus.queued} more queued" else "")
-                } else lyricSyncStatus.message ?: lyricSyncQueuedMessage
-                text?.let { Text(text = it, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp)) }
+                error?.let {
+                    Text(
+                        text = "Error: $it",
+                        color = Color(0xFFE53935),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = if (showSettings) "▾ Settings" else "▸ Settings",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF64B5F6),
+                modifier = Modifier
+                    .clickable { showSettings = !showSettings }
+                    .padding(vertical = 6.dp)
+            )
+            if (showSettings) {
+                OutlinedTextField(
+                    value = displayNameField,
+                    onValueChange = { displayNameField = it },
+                    label = { Text("Display name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                )
+                Text(
+                    text = "Used for the \"Shared From …\" page in the web UI.",
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                Button(onClick = {
+                    AppSettings.displayName = displayNameField.trim()
+                    settingsMessage = "Display name saved."
+                }) { Text("Save name") }
+
+                OutlinedTextField(
+                    value = anthropicKeyField,
+                    onValueChange = { anthropicKeyField = it },
+                    label = { Text("Anthropic API key override (blank = keep current)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp)
+                )
+                Button(onClick = {
+                    if (anthropicKeyField.isNotBlank()) AppSettings.anthropicApiKeyOverride = anthropicKeyField.trim()
+                    anthropicKeyField = ""
+                    settingsMessage = "Key saved."
+                }) { Text("Save key") }
+                Text(
+                    text = "Anthropic: " + (if (AppSettings.anthropicApiKeyOverride != null) "custom" else "build default"),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                settingsMessage?.let {
+                    Text(text = it, color = Color(0xFF43A047), fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                }
+                Text(
+                    text = "Custom icon uploads are in admin.html (open the web server above in a browser).",
+                    fontSize = 12.sp,
+                    color = Color.Gray,
+                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+                )
+            }
+
+            Text(
+                text = if (showEnrichment) "▾ Enrich song metadata" else "▸ Enrich song metadata",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF64B5F6),
+                modifier = Modifier
+                    .clickable { showEnrichment = !showEnrichment }
+                    .padding(vertical = 6.dp)
+            )
+            if (showEnrichment) {
+                Text(
+                    text = "Technical properties (bitrate, sample rate, channels, duration, file " +
+                        "size) are read straight off each song's local mp3 -- fast, no network, " +
+                        "so the whole library is reprocessed every tap. Tempo (BPM) is estimated " +
+                        "by decoding and analyzing the audio itself, so it's slower, and only " +
+                        "processes songs without a tempo yet, so tap it again after adding new " +
+                        "songs rather than to redo the whole library. Descriptive tags (album, " +
+                        "genre, year, composer, etc.) come from Claude, 100 songs at a time to " +
+                        "stay within rate limits -- tap again to keep going through the rest of " +
+                        "the library. Word density (words/min) runs on-device speech recognition " +
+                        "over a sample of each song and stores words heard per minute as its own " +
+                        "metric -- a coarse, genre-blind signal (handy for flagging rap-heavy or " +
+                        "instrumental tracks), not a literal lyric count, and needs Android 13+ " +
+                        "with on-device speech recognition available. It's slow enough (several seconds per chunk of each song) that " +
+                        "a full library can take hours, so it only processes a batch of songs per " +
+                        "tap -- set how many below, and tap again later to keep going.",
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                EnrichmentPassRow(
+                    label = "Fill technical properties",
+                    jobKey = "technical",
+                    status = enrichmentStatuses["technical"] ?: EnrichmentStatus(),
+                    onStart = { EnrichmentJobs.start("technical") { onProgress, shouldStop -> MetadataEnrichment.runTechnical(context, songRepository, onProgress, shouldStop) } }
+                )
+                EnrichmentPassRow(
+                    label = "Detect tempo (BPM)",
+                    jobKey = "tempo",
+                    status = enrichmentStatuses["tempo"] ?: EnrichmentStatus(),
+                    onStart = { EnrichmentJobs.start("tempo") { onProgress, shouldStop -> MetadataEnrichment.runTempo(context, songRepository, onProgress, shouldStop) } }
+                )
+                EnrichmentControlsRow(
+                    jobKey = "word-density",
+                    status = enrichmentStatuses["word-density"] ?: EnrichmentStatus()
+                ) {
+                    val wordDensityStatus = enrichmentStatuses["word-density"] ?: EnrichmentStatus()
+                    OutlinedTextField(
+                        value = wordDensityBatchSize,
+                        onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) wordDensityBatchSize = it },
+                        label = { Text("Songs") },
+                        singleLine = true,
+                        enabled = !wordDensityStatus.running,
+                        modifier = Modifier.width(90.dp)
+                    )
+                    Button(
+                        onClick = {
+                            val limit = wordDensityBatchSize.toIntOrNull()?.coerceAtLeast(1) ?: 5
+                            EnrichmentJobs.start("word-density") { onProgress, shouldStop ->
+                                MetadataEnrichment.runWordDensity(context, songRepository, onProgress, shouldStop, limit)
+                            }
+                        },
+                        enabled = !wordDensityStatus.running
+                    ) { Text("Detect word density (words/min)") }
+                }
+                TextButton(
+                    onClick = {
+                        sql = "SELECT title, artist, word_count, word_density_wpm FROM songs " +
+                            "WHERE word_density_wpm IS NOT NULL ORDER BY word_density_wpm DESC"
+                        runSql()
+                        scope.launch { pageScroll.animateScrollTo(0) }
+                    },
+                    modifier = Modifier.padding(bottom = 4.dp)
+                ) { Text("View word-density results (jumps to the SQL box above)") }
+                EnrichmentPassRow(
+                    label = "Fetch descriptive tags via Claude",
+                    jobKey = "descriptive-tags",
+                    status = enrichmentStatuses["descriptive-tags"] ?: EnrichmentStatus(),
+                    onStart = { EnrichmentJobs.start("descriptive-tags") { onProgress, shouldStop -> MetadataEnrichment.runDescriptiveTags(songRepository, onProgress, shouldStop) } }
+                )
+            }
+
+            Text(
+                text = if (showLyricSync) "▾ Lyric sync" else "▸ Lyric sync",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF64B5F6),
+                modifier = Modifier
+                    .clickable { showLyricSync = !showLyricSync }
+                    .padding(vertical = 6.dp)
+            )
+            if (showLyricSync) {
+                Text(
+                    text = if (!LyricSyncJobs.isSupported) {
+                        "On-device lyric sync isn't built into this copy of the app (it needs a 64-bit " +
+                            "device and a build with whisper.cpp). Use align_lyrics.py on the PC instead."
+                    } else {
+                        "Works out when each lyric word is sung, for the karaoke highlight and scrolling, " +
+                            "by listening to each song's mp3 on this device. Roughly a minute or two per " +
+                            "song, so a whole library takes hours -- keep the app open meanwhile. Songs " +
+                            "already synced re-sync by themselves when their lyrics or mp3 change; this " +
+                            "button also does the ones never synced. The first run downloads the speech " +
+                            "model (~${com.songerizer.lyricsync.WhisperModel.APPROX_MB} MB)."
+                    },
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                if (LyricSyncJobs.isSupported) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    ) {
+                        Button(
+                            onClick = { lyricSyncScope.launch { lyricSyncQueuedMessage = "Queued ${LyricSyncJobs.requestAllOutOfDate()} song(s)." } },
+                            enabled = !lyricSyncStatus.running
+                        ) { Text("Sync all out-of-date songs") }
+                        if (lyricSyncStatus.running) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            TextButton(onClick = { LyricSyncJobs.cancel() }) { Text("Cancel") }
+                        }
+                    }
+                    val text = if (lyricSyncStatus.running) {
+                        "\"${lyricSyncStatus.songTitle ?: "…"}\": ${lyricSyncStatus.step ?: "starting"}" +
+                            (if (lyricSyncStatus.queued > 0) " -- ${lyricSyncStatus.queued} more queued" else "")
+                    } else lyricSyncStatus.message ?: lyricSyncQueuedMessage
+                    text?.let { Text(text = it, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp)) }
+                }
             }
         }
 
@@ -1008,13 +1012,14 @@ private fun AdminScreen(
                             AppServerService.start(context, usbOnly)
                             running = true
                             error = null
-                            showServer = true
                             // Give the service a moment to bind + resolve its addresses.
                             scope.launch {
                                 delay(500)
                                 running = AppServerState.isAlive
                                 serverAddresses = AppServerState.addresses
                                 error = AppServerState.lastError
+                                // Only open the details when there's an error to show in them.
+                                if (error != null) showServer = true
                             }
                         } catch (e: Exception) {
                             error = e.message ?: "couldn't start server"
