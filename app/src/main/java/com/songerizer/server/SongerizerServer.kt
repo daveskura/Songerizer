@@ -407,6 +407,7 @@ class SongerizerServer(
             .put("sharedAt", AppSettings.sharedSongAt)
             .put("displayName", AppSettings.displayName)
             .put("playback", SharedPlayback.json() ?: JSONObject.NULL)
+            .put("view", SharedPlayback.viewJson() ?: JSONObject.NULL)
     }
 
     private fun bodyJson(req: Request, input: InputStream, output: OutputStream): JSONObject {

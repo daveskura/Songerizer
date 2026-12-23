@@ -177,6 +177,8 @@ import com.songerizer.playback.CarAudioService
 import com.songerizer.server.AppServerService
 import com.songerizer.server.AppServerState
 import com.songerizer.ui.ReportSharedPlayback
+import com.songerizer.ui.ReportSharedView
+import com.songerizer.ui.fractionalRowAt
 import com.songerizer.ui.theme.SongerizerTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -2516,6 +2518,33 @@ private fun karaokeDisplayIndex(stripped: CharSequence, pos: Int): Int =
  */
 private class KaraokeLyrics(val lines: List<String>, val chords: List<KaraokeChord>, val sourceLines: List<Int>)
 
+/**
+ * Display row [row] (fractional, as fractionalRowAt gives it) as a fractional line of the song
+ * content, through [sourceLines] -- what the Shared page needs, since its lines are the content's.
+ * A verse-break blank sits between the lines either side of it; past either end it carries on a
+ * line per row.
+ */
+private fun karaokeContentLine(sourceLines: List<Int>, row: Float): Float {
+    if (sourceLines.isEmpty()) return row
+    fun source(d: Int): Float {
+        val c = d.coerceIn(0, sourceLines.size - 1)
+        val own = sourceLines[c]
+        val base = if (own >= 0) own.toFloat() else {
+            val prev = (c downTo 0).firstOrNull { sourceLines[it] >= 0 }?.let { sourceLines[it] }
+            val next = (c until sourceLines.size).firstOrNull { sourceLines[it] >= 0 }?.let { sourceLines[it] }
+            when {
+                prev != null && next != null -> (prev + next) / 2f
+                prev != null -> prev + 1f
+                next != null -> next - 1f
+                else -> c.toFloat()
+            }
+        }
+        return base + (d - c)
+    }
+    val d = kotlin.math.floor(row).toInt()
+    return source(d) + (source(d + 1) - source(d)) * (row - d)
+}
+
 private val KARAOKE_BRACKET_REGEX = Regex("""\[([^\]]*)]""")
 private val KARAOKE_TOKEN_REGEX = Regex("""\S+""")
 
@@ -2815,6 +2844,15 @@ private fun KaraokeLyricsView(
             val readingLine = viewportHeight * KARAOKE_READING_LINE_FRACTION
             val readingLinePxHere = with(LocalDensity.current) { readingLine.toPx() }
             SideEffect { readingLinePx = readingLinePxHere }
+            // Lets the web Shared page mirror this screen's scrolling while this song is the shared one.
+            ReportSharedView(
+                songId = song.id,
+                anchor = {
+                    fractionalRowAt(lineTops, scrollState.value + readingLinePxHere)
+                        ?.let { karaokeContentLine(lyrics.sourceLines, it) }
+                },
+                timedFollowing = { player != null && playerReady && timings != null }
+            )
 
             // Untimed: whatever sits on the reading line decides the chord -- so it follows a nudge too.
             LaunchedEffect(lyrics, readingLinePxHere, chordTimes) {
@@ -5461,6 +5499,15 @@ private fun SongPerformanceView(
         val following = follow.following
         // For the touch handler below, which is set up once and would otherwise see a stale value.
         val followingNow by rememberUpdatedState(following)
+        // Lets the web Shared page mirror this screen's scrolling while this song is the shared one.
+        ReportSharedView(
+            songId = song.id,
+            anchor = {
+                if (viewportHeightPx <= 0) null
+                else fractionalRowAt(lineTops, scrollState.value + viewportHeightPx * readingFraction)
+            },
+            timedFollowing = { following && lineSpans != null && autoScrollEnabled }
+        )
         // Following the audio replaces the touch-to-start scroll; cancel one already under way.
         LaunchedEffect(following) {
             if (following) touchCount = 0

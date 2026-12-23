@@ -43,3 +43,43 @@ fun ReportSharedPlayback(songId: Int, player: MediaPlayer?, playerReady: Boolean
         }
     }
 }
+
+private const val VIEW_REPORT_EVERY_MS = 200L
+
+/**
+ * While [songId] is the shared song, tells [SharedPlayback] which content line sits on this song
+ * screen's reading line ([anchor], fractional; null until laid out) about five times a second, so
+ * shared.html mirrors the phone's scrolling -- whatever moves it -- and stays still otherwise.
+ * [timedFollowing]: the screen is following the music by its word timings right now.
+ */
+@Composable
+fun ReportSharedView(songId: Int, anchor: () -> Float?, timedFollowing: () -> Boolean) {
+    val currentAnchor by rememberUpdatedState(anchor)
+    val currentTimed by rememberUpdatedState(timedFollowing)
+    LaunchedEffect(songId) {
+        try {
+            while (true) {
+                val a = if (AppSettings.sharedSongId == songId) currentAnchor() else null
+                if (a != null) SharedPlayback.reportView(songId, a, currentTimed()) else SharedPlayback.stopView(songId)
+                delay(VIEW_REPORT_EVERY_MS)
+            }
+        } finally {
+            SharedPlayback.stopView(songId)
+        }
+    }
+}
+
+/**
+ * The fractional row at [y], given each row's measured top ([tops], increasing): row i plus the
+ * share of the way to row i + 1. Before the first row or past the last it carries on at the
+ * nearest rows' spacing, so it's negative above the lyrics and beyond the last row below them.
+ * Null until at least two rows are laid out.
+ */
+fun fractionalRowAt(tops: FloatArray, y: Float): Float? {
+    if (tops.size < 2 || tops[tops.size - 1] <= 0f) return null
+    var i = 0
+    while (i < tops.size - 2 && tops[i + 1] <= y) i++
+    val span = tops[i + 1] - tops[i]
+    if (span <= 0f) return i.toFloat()
+    return i + (y - tops[i]) / span
+}

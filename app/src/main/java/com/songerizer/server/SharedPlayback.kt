@@ -4,11 +4,14 @@ import com.songerizer.data.local.AppSettings
 import org.json.JSONObject
 
 /**
- * Where the shared song (AppSettings.sharedSongId) is in its audio right now, so shared.html can
- * scroll and highlight in step with whoever is playing it -- the phone's Gig, Karaoke or song
- * view, or the web Gig / Karaoke pages. In memory only: whoever plays the song reports here about
- * twice a second (the native screens directly, the web pages via POST /api/shared-song/playback),
- * and a report that stops coming counts as the player having gone away.
+ * What the sharer is doing with the shared song (AppSettings.sharedSongId), so shared.html stays in
+ * step with them. Two independent reports, in memory only, each dropped when it stops coming:
+ *  - playback: where the song's audio is -- from the phone's Gig, Karaoke or song view, or the web
+ *    Gig / Karaoke pages (POST /api/shared-song/playback). Lets viewers move smoothly with the
+ *    music and highlight the line being sung.
+ *  - view: which lyric line sits on the phone's reading line right now, however it got there
+ *    (following the music, the phone's own auto-scroll, or a finger). Viewers mirror it, so their
+ *    lyrics move only when the phone's do.
  */
 object SharedPlayback {
     /** A report older than this means the player was closed or the page went away. */
@@ -26,8 +29,38 @@ object SharedPlayback {
         val updatedAt: Long
     )
 
+    private class View(
+        val songId: Int,
+        // Content line (0-based, fractional) on the phone's reading line.
+        val anchor: Float,
+        // True while the phone is following the music by its word timings, when viewers can follow
+        // the playback position themselves (smoother than mirroring twice-a-second reports).
+        val timed: Boolean,
+        val updatedAt: Long
+    )
+
     @Volatile
     private var state: State? = null
+
+    @Volatile
+    private var view: View? = null
+
+    /** The phone's song screen: [anchor] is the content line (fractional) on its reading line. */
+    fun reportView(songId: Int, anchor: Float, timed: Boolean) {
+        view = if (songId == AppSettings.sharedSongId) View(songId, anchor, timed, System.currentTimeMillis()) else null
+    }
+
+    fun stopView(songId: Int) {
+        if (view?.songId == songId) view = null
+    }
+
+    /** The phone's screen position for the shared song as JSON, or null when it isn't showing it. */
+    fun viewJson(): JSONObject? {
+        val v = view ?: return null
+        val age = System.currentTimeMillis() - v.updatedAt
+        if (age > STALE_MS || v.songId != AppSettings.sharedSongId) return null
+        return JSONObject().put("anchor", v.anchor.toDouble()).put("timed", v.timed).put("ageMs", age)
+    }
 
     /** [source] names the player ("android", or a web tab's id) so one player's stop never clears another's report. */
     fun report(source: String, songId: Int, positionMs: Long, playing: Boolean, timed: Boolean, durationMs: Long) {
