@@ -316,6 +316,11 @@ class SongerizerServer(
             AppSettings.sharedSongId = null
             return writeJson(output, 200, JSONObject().put("ok", true))
         }
+        // The web Gig / Karaoke pages' playback position, for shared.html to follow (SharedPlayback).
+        if (method == "POST" && path == "/api/shared-song/playback") {
+            SharedPlayback.update(bodyJson(req, input, output))
+            return writeJson(output, 200, JSONObject().put("ok", true))
+        }
 
         // Settings (display name, API key overrides, custom icon upload/reset)
         if (method == "GET" && path == "/api/settings") return writeJson(output, 200, settingsRoutes.get())
@@ -401,6 +406,7 @@ class SongerizerServer(
             .put("song", song)
             .put("sharedAt", AppSettings.sharedSongAt)
             .put("displayName", AppSettings.displayName)
+            .put("playback", SharedPlayback.json() ?: JSONObject.NULL)
     }
 
     private fun bodyJson(req: Request, input: InputStream, output: OutputStream): JSONObject {

@@ -7,28 +7,41 @@
 <link rel="stylesheet" href="/style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ctext y='19' font-size='19'%3E%F0%9F%8E%B5%3C/text%3E%3C/svg%3E">
 <style>
-  /* Phone-first layout: the lyrics use the full screen, like the song view in the Android app. */
-  body { padding-bottom: 56px; }
-  .wrap { padding: 8px 12px 24px; }
-  .wrap > section { background: none; border: 0; box-shadow: none; padding: 0; margin: 0; animation: none; }
-  .song-head { position: sticky; top: 0; z-index: 15; background: var(--bg); padding: 4px 0 6px;
-    border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+  /* Phone-first, view-only: the song fills exactly one screen -- header, then the scrolling lyrics
+     with The Gig's reading line. Nothing here plays; while the shared song plays on the phone (or
+     on the web Gig / Karaoke pages) the lyrics follow it, highlighting the line being sung. */
+  html, body { height: 100%; }
+  body { padding-bottom: 0; height: 100dvh; display: flex; flex-direction: column; }
+  .wrap { padding: 8px 12px 8px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .wrap > section { background: none; border: 0; box-shadow: none; padding: 0; margin: 0; animation: none;
+    flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #content.sub { display: block; }
+  .song-head { background: var(--bg); padding: 4px 0 6px; border-bottom: 1px solid var(--border); }
   .song-head .top-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .song-head .from { font-size: 12px; color: var(--muted); }
+  /* Chords & lyrics / Lyrics only -- each viewer's own choice, remembered in their browser. */
+  .view-mode { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; flex-shrink: 0; }
+  .view-mode button { padding: 3px 10px; font-size: 12px; border: 0; border-radius: 0; }
   .song-head h1 { font-size: 22px; line-height: 1.2; margin: 2px 0; }
   .song-head .meta { font-size: 14px; color: var(--muted); }
-  #unshareBtn { padding: 3px 10px; font-size: 12px; }
-  #scrollStatus { display: none; position: fixed; right: 10px; bottom: 64px; z-index: 30;
+  #lyricsWrap { position: relative; flex: 1; min-height: 0; }
+  /* Faint band marking the reading line; JS positions it, and shows it only while following. */
+  #readingBand { position: absolute; left: 0; right: 0; height: 64px; border-radius: 8px;
+    background: var(--accent); opacity: 0.12; pointer-events: none; display: none; }
+  #lyricsBox { position: absolute; inset: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  #scrollStatus { display: none; position: fixed; right: 10px; bottom: 14px; z-index: 30;
     background: var(--accent); color: #fff; font-size: 13px; font-weight: 600;
     padding: 5px 12px; border-radius: 999px; box-shadow: var(--shadow-hover); pointer-events: none; }
   .lyrics { background: none; border: 0; border-radius: 0; padding: 0; font-size: 17px; line-height: 1.75;
-    min-height: 60vh; -webkit-tap-highlight-color: transparent; }
+    -webkit-tap-highlight-color: transparent; }
   .lyrics .lyric-line { white-space: pre-wrap; }
-  .player { padding: 6px 12px; gap: 10px; flex-wrap: nowrap; }
-  .player .now { display: none; }
-  .player #playBtn { padding: 6px 14px; flex-shrink: 0; }
-  .player audio { min-width: 0; width: 100%; height: 34px; }
-  #playerMsg { font-size: 12px; }
+  /* Lyrics only: lines that held nothing but chords stay in place (the word timings count lines)
+     but take no room; section labels like [Chorus] stay, quietly. */
+  .lyrics .lyric-line.chord-only { display: none; }
+  .lyrics .section-label { color: var(--muted); font-size: 0.85em; font-weight: 600; }
+  /* The line being sung, colored like Karaoke's sung words (same as The Gig). */
+  .lyrics > .now .chord-text, .lyrics > .lyric-line.now { color: var(--accent); }
   @media (max-width: 700px) {
     nav.top { display: none; } /* viewers on phones only need the song */
   }
@@ -57,41 +70,23 @@
 
 <div id="scrollStatus"></div>
 
-<div class="player" id="player" style="display:none">
-  <button id="playBtn" title="Play / pause">▶</button>
-  <audio id="audio" controls></audio>
-  <span id="playerMsg" class="msg err" style="margin:0"></span>
-</div>
-
 <script src="/app.js"></script>
 <script>
-let currentSongId = null;
+// View-only: shows whatever song is shared (polled from /api/shared-song) and, while someone plays
+// it, follows their playback -- the position comes along with the song in the same poll.
+const POLL_MS = 1000;
+const READING_LINE_FRACTION = 0.35;
+const BROWSE_HOLD_MS = 6000;   // after the viewer scrolls, how long before gliding back into sync
+const RESYNC_EASE = 0.12;      // share of the remaining distance covered per frame when gliding back
+
+let currentSong = null;
 let sharedName = "";
-
-// ---- Audio ----
-const audio = $("audio");
-$("playBtn").onclick = () => { audio.paused ? audio.play().catch(() => {}) : audio.pause(); };
-audio.onplay = () => { $("playBtn").textContent = "⏸"; };
-audio.onpause = () => { $("playBtn").textContent = "▶"; };
-audio.onerror = () => { $("playerMsg").textContent = "No audio for this song."; };
-
-function loadAudio(song) {
-  $("playerMsg").textContent = "";
-  $("playBtn").textContent = "▶";
-  audio.src = "/api/songs/" + song.id + "/audio";
-  $("player").style.display = "flex";
-}
-
-// ---- Auto-scroll: armAutoScroll/stopAutoScroll live in app.js (shared with gig.html) ----
-// Any touch on the lyrics (including the start of a manual drag) restarts the 20s countdown.
-document.addEventListener("pointerdown", (e) => {
-  if (e.target.closest("#content .lyrics")) armAutoScroll();
-});
+let lineSpans = null;          // contentLineSpans() for the current song, or null
+let showChords = localStorage.getItem("sharedShowChords") !== "0";
 
 // ---- Rendering ----
 function renderSong(song) {
   stopAutoScroll();
-  window.scrollTo(0, 0);
   const meta = [
     song.artist && escapeHtml(song.artist),
     songKeyHtml(song.songKey),
@@ -102,45 +97,243 @@ function renderSong(song) {
     <div class="song-head">
       <div class="top-row">
         <span class="from">${sharedName ? "Shared from " + escapeHtml(sharedName) : "Shared"}</span>
-        <button id="unshareBtn" class="secondary">Unshare</button>
+        <span class="view-mode">
+          <button data-chords="1" title="Show the chords above the lyrics">Chords &amp; lyrics</button>
+          <button data-chords="0" title="Show just the words">Lyrics only</button>
+        </span>
       </div>
       <h1>${escapeHtml(song.title)}</h1>
       <div class="meta">${meta}</div>
       ${transposeControlsHtml()}
     </div>
-    <div class="lyrics">${renderChordedLyrics(song.content)}</div>
+    <div id="lyricsWrap">
+      <div id="readingBand"></div>
+      <div id="lyricsBox">
+        <div id="topSpacer"></div>
+        <div class="lyrics">${renderChordedLyrics(song.content)}</div>
+        <div id="bottomSpacer"></div>
+      </div>
+    </div>
   `;
   wireTransposeControls($("content"), song);
-  $("unshareBtn").onclick = async () => {
-    await fetchJson("/api/shared-song", { method: "DELETE" }).catch(() => {});
-    refresh();
-  };
-  loadAudio(song);
+  $("content").querySelectorAll(".view-mode button").forEach((btn) => {
+    btn.onclick = () => {
+      showChords = btn.dataset.chords === "1";
+      localStorage.setItem("sharedShowChords", showChords ? "1" : "0");
+      applyViewMode();
+    };
+  });
+  applyViewMode();
+  sizeSpacers();
+  resetFollow();
+  lineSpans = null;
+  fetchJson("/api/songs/" + song.id + "/word-timings").then((json) => {
+    if (currentSong === song) lineSpans = contentLineSpans(json);
+  }).catch(() => {});
 }
 
+// Just the words: chords dropped from each line, one element per content line still (the word
+// timings and the highlight find lines by position), chord-only lines kept but hidden.
+function renderLyricsOnly(content) {
+  return (content || "").split("\n").map((raw) => {
+    const hadBrackets = /\[[^\]]+]/.test(raw);
+    const text = normalizeWhitespace(raw.replace(/\[([^\]]+)]/g, (m, inner) => CHORD_RE.test(inner.trim()) ? "" : m)).trim();
+    if (!text) return hadBrackets ? `<span class="lyric-line chord-only"></span>` : `<span class="lyric-line"> </span>`;
+    return `<span class="lyric-line">${escapeHtml(text).replace(/\[([^\]]+)]/g, '<span class="section-label">$1</span>')}</span>`;
+  }).join("");
+}
+
+// Re-renders the lyrics for the chosen view, keeping any transpose (which only applies to chords).
+function applyViewMode() {
+  const root = $("content");
+  const lyrics = root.querySelector(".lyrics");
+  if (!lyrics || !currentSong) return;
+  const semitones = parseInt(root.querySelector(".transpose-amount").textContent, 10) || 0;
+  lyrics.innerHTML = showChords
+    ? renderChordedLyrics(transposeContent(currentSong.content, semitones))
+    : renderLyricsOnly(currentSong.content);
+  root.querySelector(".transpose").style.display = showChords ? "" : "none";
+  root.querySelectorAll(".view-mode button").forEach((btn) => {
+    btn.className = (btn.dataset.chords === "1") === showChords ? "" : "secondary";
+  });
+  sizeSpacers();
+}
+
+function showMessage(text) {
+  stopAutoScroll();
+  setScrollStatus("");
+  $("content").className = "sub";
+  $("content").textContent = text;
+}
+
+// Top + bottom spacers add up to one lyrics-box height, so the first line can sit on the reading
+// line and the last can reach it (same layout as The Gig and Karaoke). Spacers stay even when
+// nothing plays, so the lyrics don't jump when playback starts.
+function sizeSpacers() {
+  const wrap = $("lyricsWrap");
+  if (!wrap) return;
+  const h = wrap.clientHeight;
+  const reading = Math.round(h * READING_LINE_FRACTION);
+  $("topSpacer").style.height = reading + "px";
+  $("bottomSpacer").style.height = (h - reading) + "px";
+  $("readingBand").style.top = (reading - 6) + "px";
+}
+window.addEventListener("resize", sizeSpacers);
+
+// ---- The player's position, from the poll ----
+// playback: {pos (seconds at `at`), at (performance.now()), playing, timed, duration} or null.
+let playback = null;
+
+function playbackTime() {
+  if (!playback) return 0;
+  return playback.pos + (playback.playing ? (performance.now() - playback.at) / 1000 : 0);
+}
+
+// rttMs: how long the poll took; half of it is roughly how stale the position is on arrival.
+function updatePlayback(p, rttMs) {
+  if (!p) { playback = null; return; }
+  const now = performance.now();
+  const pos = (p.positionMs + (p.playing ? (p.ageMs || 0) + rttMs / 2 : 0)) / 1000;
+  const est = playbackTime();
+  if (!playback || playback.playing !== p.playing || !p.playing || Math.abs(pos - est) > 0.35) {
+    playback = { pos, at: now, playing: p.playing };
+  } else {
+    // Small differences are poll jitter: lean toward the new reading instead of jumping.
+    playback = { pos: est + (pos - est) * 0.3, at: now, playing: true };
+  }
+  playback.timed = p.timed !== false;
+  playback.duration = (p.durationMs || 0) / 1000;
+}
+
+// ---- Following ----
+// While the shared song plays (paused included -- pausing holds the lyrics): with word timings
+// the line being sung sits on the reading line and is highlighted; without them (or on the guitar
+// track) the point the track is at sits there. The viewer can scroll around at any time; a few
+// seconds after they stop, the lyrics glide back into sync.
+let following = false;
+let followLastTop = null;      // scrollTop we last set, to tell our scrolling from the viewer's
+let pointerIsDown = false;
+let browseUntil = 0;
+let shownLine = -1;
+
+function resetFollow() {
+  followLastTop = null;
+  browseUntil = 0;
+  shownLine = -1;
+}
+
+// Each content line is one child of .lyrics (see renderChordedLyrics), re-read every time since
+// transposing replaces them.
+function lyricLineEl(index) {
+  const lyrics = $("lyricsBox") && $("lyricsBox").querySelector(".lyrics");
+  return lyrics && index >= 0 ? lyrics.children[index] : null;
+}
+
+function lyricLineTop(index) {
+  const el = lyricLineEl(index);
+  if (!el) return 0;
+  const box = $("lyricsBox");
+  return el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+}
+
+function markLine(index) {
+  const lyrics = $("lyricsBox") && $("lyricsBox").querySelector(".lyrics");
+  if (lyrics) lyrics.querySelectorAll(":scope > .now").forEach((el) => el.classList.remove("now"));
+  const el = lyricLineEl(index);
+  if (el) el.classList.add("now");
+  shownLine = index;
+}
+
+function followTick() {
+  requestAnimationFrame(followTick);
+  const box = $("lyricsBox");
+  const nowFollowing = !!(box && currentSong && playback);
+  if (nowFollowing !== following) {
+    following = nowFollowing;
+    followLastTop = null;
+    browseUntil = 0;
+    if (following) stopAutoScroll(); // the player's position replaces the tap-to-start scroll
+    else { setScrollStatus(""); if (shownLine !== -1) markLine(-1); }
+  }
+  // Every frame, since moving to another song replaces the band.
+  const band = $("readingBand");
+  if (band) band.style.display = following ? "block" : "none";
+  if (!following) return;
+
+  const time = playbackTime();
+  const timed = lineSpans && playback.timed;
+  let expected = null;
+  if (timed) {
+    let line = -1;
+    lineSpans.forEach((s) => { if (s.start <= time) line = s.line; });
+    // Also re-marks after transposing, which replaces the line elements.
+    const lineEl = lyricLineEl(line);
+    if (line !== shownLine || (lineEl && !lineEl.classList.contains("now"))) markLine(line);
+    expected = timedY(lineSpans, time, lyricLineTop) - $("topSpacer").offsetHeight;
+  } else {
+    if (shownLine !== -1) markLine(-1);
+    const maxTop = box.scrollHeight - box.clientHeight;
+    const duration = playback.duration > 0 ? playback.duration : (currentSong.durationMs || 0) / 1000;
+    if (duration > 0) expected = maxTop * Math.min(1, Math.max(0, time / duration));
+  }
+
+  // The viewer scrolled (touch, wheel, scrollbar or keys): leave them be for a while.
+  const now = performance.now();
+  if (pointerIsDown || (followLastTop !== null && Math.abs(box.scrollTop - followLastTop) > 2)) {
+    browseUntil = now + BROWSE_HOLD_MS;
+    followLastTop = box.scrollTop;
+  }
+  if (now < browseUntil) {
+    setScrollStatus(pointerIsDown ? "Browsing" : `Browsing · back in sync in ${Math.ceil((browseUntil - now) / 1000)}…`);
+    return;
+  }
+  setScrollStatus(playback.playing ? "♪ In sync" : "⏸ Paused");
+  if (expected === null) return;
+  const maxTop = box.scrollHeight - box.clientHeight;
+  const target = Math.min(maxTop, Math.max(0, expected));
+  const diff = target - box.scrollTop;
+  // Far off (just shared, or coming back from browsing): glide there rather than jump.
+  if (Math.abs(diff) > 40) box.scrollTop += diff * RESYNC_EASE;
+  else if (Math.abs(diff) >= 0.5) box.scrollTop = target;
+  followLastTop = box.scrollTop;
+}
+requestAnimationFrame(followTick);
+
+// While nothing plays, a touch on the lyrics starts the usual 20s auto-scroll countdown.
+document.addEventListener("pointerdown", (e) => {
+  if (!e.target.closest("#lyricsBox")) return;
+  pointerIsDown = true;
+  if (!following) armAutoScroll($("lyricsBox"));
+});
+window.addEventListener("pointerup", () => { pointerIsDown = false; });
+window.addEventListener("pointercancel", () => { pointerIsDown = false; });
+
+// ---- Polling ----
 async function refresh() {
   try {
+    const started = performance.now();
     const j = await fetchJson("/api/shared-song");
+    const rtt = performance.now() - started;
     sharedName = j.displayName || "";
     if (!j.song) {
-      currentSongId = null;
-      stopAutoScroll();
-      audio.pause();
-      $("player").style.display = "none";
-      $("content").className = "sub";
-      $("content").textContent = "Nothing shared yet. Open a song in the Songerizer app and tap Share.";
-    } else if (j.song.id !== currentSongId) {
-      currentSongId = j.song.id;
+      currentSong = null;
+      playback = null;
+      showMessage("Nothing shared yet. Open a song in the Songerizer app and tap Share.");
+      return;
+    }
+    if (!currentSong || j.song.id !== currentSong.id) {
+      currentSong = j.song;
+      playback = null;
       renderSong(j.song);
     }
+    updatePlayback(j.playback, rtt);
   } catch (e) {
-    $("content").className = "sub";
-    $("content").textContent = "Could not load: " + e.message;
+    if (!currentSong) showMessage("Could not load: " + e.message);
   }
 }
 
 function poll() {
-  refresh().finally(() => setTimeout(poll, 2000));
+  refresh().finally(() => setTimeout(poll, POLL_MS));
 }
 
 poll();

@@ -474,6 +474,8 @@ async function togglePlay() {
 audio.addEventListener("play", updatePlayBtn);
 audio.addEventListener("pause", updatePlayBtn);
 audio.addEventListener("ended", updatePlayBtn);
+// Lets the Shared page follow along while this song is the shared one.
+reportSharedPlayback(audio, () => audioSongId === null ? null : { songId: audioSongId, timed: !guitarTrackIds.has(audioSongId) });
 
 // ---- Following the song (same motion as karaoke.html) ----
 // While the current song's audio is loaded (paused included -- pausing just holds the lyrics):

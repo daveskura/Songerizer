@@ -176,6 +176,7 @@ import com.songerizer.ml.MiniLmEmbedder
 import com.songerizer.playback.CarAudioService
 import com.songerizer.server.AppServerService
 import com.songerizer.server.AppServerState
+import com.songerizer.ui.ReportSharedPlayback
 import com.songerizer.ui.theme.SongerizerTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1959,6 +1960,8 @@ private fun GigScreen(
     LaunchedEffect(currentSong.id) {
         wordTimings = currentSong.id to songRepository.getWordTimings(currentSong.id)
     }
+    // Lets the web Shared page follow along while this song is the shared one.
+    ReportSharedPlayback(currentSong.id, mediaPlayer, playerReady, timed = !playingGuitarTrack)
 
     fun goTo(index: Int) {
         if (index in setList.indices && index != setIndex) {
@@ -2371,6 +2374,8 @@ private fun KaraokeScreen(
     LaunchedEffect(currentSong.id) {
         wordTimings = currentSong.id to songRepository.getWordTimings(currentSong.id)
     }
+    // Lets the web Shared page follow along while this song is the shared one (timed like the view above).
+    ReportSharedPlayback(currentSong.id, mediaPlayer, playerReady, timed = true)
 
     Column(modifier = modifier.fillMaxHeight()) {
         Text(
@@ -5699,6 +5704,8 @@ fun SongDetailScreen(
         wordTimingsJson = songRepository.getWordTimings(song.id)
         lyricSyncLabel = songRepository.getLyricSyncStatus(song.id, audioFile?.length()).shortLabel
     }
+    // Lets the web Shared page follow along while this song is the shared one.
+    ReportSharedPlayback(song.id, mediaPlayer, playerReady = mediaPlayer != null, timed = !useGuitarVersion)
 
     Column(modifier = modifier.fillMaxHeight()) {
         SongPerformanceView(

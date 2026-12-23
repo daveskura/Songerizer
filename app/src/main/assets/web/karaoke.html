@@ -578,6 +578,8 @@ audio.addEventListener("ended", () => {
 });
 audio.addEventListener("play", updatePlayBtn);
 audio.addEventListener("pause", updatePlayBtn);
+// Lets the Shared page follow along while this song is the shared one (timed like the view here).
+reportSharedPlayback(audio, () => setList.length ? { songId: setList[setIndex].id, timed: true } : null);
 
 // ---- Set list overlay ----
 function showSetList(show) {

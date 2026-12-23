@@ -233,6 +233,34 @@ function armAutoScroll(el) {
   }, 1000);
 }
 
+// Tells the server where this page's audio is, so shared.html can follow along when the song
+// playing is the shared one (the server ignores reports for any other song). getState() returns
+// {songId, timed} while a song's audio is loaded (paused included), else null; timed is false for
+// audio the word timings weren't made from (the guitar track). Reports twice a second, and right
+// away on play / pause / seek.
+function reportSharedPlayback(audio, getState) {
+  const source = "web-" + Math.random().toString(36).slice(2);
+  let reported = false;
+  const send = () => {
+    const state = audio.src ? getState() : null;
+    if (!state && !reported) return;
+    reported = !!state;
+    const body = state
+      ? { source, songId: state.songId, positionMs: Math.round(audio.currentTime * 1000), playing: !audio.paused,
+          timed: state.timed !== false, durationMs: isFinite(audio.duration) ? Math.round(audio.duration * 1000) : 0 }
+      : { source, songId: -1 };
+    fetch("/api/shared-song/playback", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive: true
+    }).catch(() => {});
+  };
+  setInterval(send, 500);
+  ["play", "pause", "seeked", "emptied"].forEach((ev) => audio.addEventListener(ev, send));
+  window.addEventListener("pagehide", () => {
+    if (reported) navigator.sendBeacon("/api/shared-song/playback",
+      new Blob([JSON.stringify({ source, songId: -1 })], { type: "application/json" }));
+  });
+}
+
 // Fills in the "Shared From <name>" nav label on every page (see shared.html) without having to
 // hand-template the display name into every page's static nav block.
 (async () => {
