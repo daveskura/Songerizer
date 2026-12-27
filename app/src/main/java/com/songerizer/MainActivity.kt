@@ -396,7 +396,7 @@ fun SongerizerApp(
 private fun MainMenuScreen(onSelect: (MenuOption) -> Unit, modifier: Modifier = Modifier) {
     Column(modifier = modifier.fillMaxHeight().padding(16.dp)) {
         Text(
-            text = "The Music I Love",
+            text = "Songerizer",
             fontSize = 28.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(bottom = 16.dp)

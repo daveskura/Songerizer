@@ -361,7 +361,7 @@ class SongerizerServer(
         if (method == "GET" && path == "/distribution/download") {
             val file = settingsRoutes.distributionApkFile()
             return if (!file.isFile) writeText(output, 404, "no distribution APK uploaded yet")
-            else serveDownload(output, file, "application/vnd.android.package-archive", "TheSongsILove.apk")
+            else serveDownload(output, file, "application/vnd.android.package-archive", "Songerizer.apk")
         }
 
         // About

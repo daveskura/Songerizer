@@ -2,6 +2,15 @@
 songerizer.ddl
 local.properties
 *.mp3
+*.m4a
+*.apk
+*.jks
+*.keystore
+
+# Your own library. A fresh clone builds with the empty app/src/distribution/assets/songs.db.
+/songs.db
+/songs_backup.db
+
 backup/
 backups/
 batch_processing/.venv
@@ -12,6 +21,7 @@ batch_processing/__pycache__
 /build/
 /.idea/caches
 /.idea/workspace.xml
+/.idea/deploymentTargetSelector.xml
 
 # Generated at build time from the repo-root songs.db (see app/build.gradle.kts syncSeedDatabase)
 /app/src/main/assets/songs.db

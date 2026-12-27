@@ -149,14 +149,15 @@ android {
     }
 }
 
-// There is exactly one songs.db: the copy at the repo root. It's the source of truth for the
-// batch_processing pipeline and the file you `adb push` to a device. This task stamps it into
+// The repo-root songs.db is your own library: gitignored, the source of truth for the
+// batch_processing pipeline and the file you `adb push` to a device. A fresh clone has none, so
+// the empty distribution database is used instead. This task stamps whichever applies into
 // the bundled assets at build time so a fresh install still seeds correctly (see
 // LocalDatabase.kt) -- app/src/main/assets/songs.db is generated and gitignored, not a second
-// copy to keep in sync by hand. If the repo-root songs.db is ever missing the copy produces
-// nothing and the app fails fast on first run with a missing-asset error.
+// copy to keep in sync by hand.
 val syncSeedDatabase = tasks.register<Copy>("syncSeedDatabase") {
-    from(rootProject.file("songs.db"))
+    val ownLibrary = rootProject.file("songs.db")
+    from(if (ownLibrary.exists()) ownLibrary else file("src/distribution/assets/songs.db"))
     into(layout.projectDirectory.dir("src/main/assets"))
 }
 tasks.named("preBuild") { dependsOn(syncSeedDatabase) }

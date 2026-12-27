@@ -1,10 +1,19 @@
-# The Music I Love
+# Songerizer
 
 An Android app for keeping, playing and performing a personal song library:
 lyrics and chords, mp3s, playlists, karaoke and recording. It includes a web
 server, so most of it also works from a browser on another device.
 
-(The project and package are named *Songerizer*, `com.songerizer`.)
+## Get the app
+
+Download `Songerizer.apk` from the
+[latest release](https://github.com/daveskura/Songerizer/releases/latest), open it on
+an Android phone or tablet (7.1 or newer) and allow installing from that source when
+Android asks. It starts with an empty library and no API key; add songs with
+Write A Song or Search YouTube. The Claude features need your own Anthropic API key,
+entered under Admin -> Settings. Everything else works without one.
+
+## Screens
 
 | Screen | What it does | On the website |
 |---|---|---|
@@ -23,6 +32,17 @@ server, so most of it also works from a browser on another device.
 
 ## Building and installing
 
+You need Android Studio (or the Android SDK and a JDK, 17 or newer). Clone with the
+whisper.cpp submodule:
+
+```powershell
+git clone --recurse-submodules https://github.com/daveskura/Songerizer.git
+```
+
+Open the folder in Android Studio, which writes `local.properties` with your SDK
+path. Without Android Studio, create it yourself with one line, such as
+`sdk.dir=C\:\\Users\\you\\AppData\\Local\\Android\\Sdk`.
+
 Build and install the debug APK on a connected device/emulator:
 
 ```powershell
@@ -40,8 +60,8 @@ or add it later in the app under Admin -> Settings, which overrides the built-in
 one. **A key in `local.properties` is stored readable inside the debug APK**, so
 never give that APK to anyone; see [Sharing the app](#sharing-the-app).
 
-On-device lyric sync (below) needs the whisper.cpp source, a git submodule. After a
-fresh clone, fetch it once:
+On-device lyric sync (below) needs the whisper.cpp source, a git submodule. If you
+cloned without `--recurse-submodules`, fetch it once:
 
 ```powershell
 git submodule update --init
@@ -52,12 +72,13 @@ minutes; later builds reuse it). Without the submodule the app still builds, jus
 without on-device sync: the ⏱ button then says it isn't available, and
 `align_lyrics.py` on the PC does the job instead.
 
-There is one `songs.db`: the copy at the repo root. The build stamps it into
-the APK's assets automatically (`syncSeedDatabase` in `app/build.gradle.kts`),
-and it's seeded to the device on first run — see `LocalDatabase.kt`.
-`app/src/main/assets/songs.db` is generated and gitignored; don't edit or
-commit it. To ship a newer database, just update the repo-root `songs.db` and
-build. To update a device without reinstalling, `adb push songs.db` to
+A fresh clone builds with the empty database in `app/src/distribution/assets/songs.db`.
+To build your own library in, put your `songs.db` at the repo root; it's gitignored, so
+it's never committed. The build stamps whichever one it finds into the APK's assets
+(`syncSeedDatabase` in `app/build.gradle.kts`), and it's seeded to the device on first
+run — see `LocalDatabase.kt`. `app/src/main/assets/songs.db` is generated and
+gitignored; don't edit or commit it. To ship a newer database, just update the
+repo-root `songs.db` and build. To update a device without reinstalling, `adb push songs.db` to
 `/sdcard/Android/data/com.songerizer/files/songs.db` and relaunch the app. That
 replaces the library on the device, so back it up first.
 
@@ -72,8 +93,12 @@ beside your own copy without touching its data. With the device connected:
 ```
 
 This builds it and copies it to the device, where your app's web server offers it
-as `TheSongsILove.apk` on the About page. Rerun it whenever you want to share a
+as `Songerizer.apk` on the About page. Rerun it whenever you want to share a
 newer version.
+
+The same APK goes on GitHub as a release, named `Songerizer.apk`. Build it with
+`.\gradlew.bat assembleDistribution`; it's written to
+`app\build\outputs\apk\distribution\app-distribution.apk`.
 
 Its empty database is `app/src/distribution/assets/songs.db`. If the `songs` table
 gains columns or triggers, regenerate it from the repo-root `songs.db` (needs
