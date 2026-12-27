@@ -388,3 +388,11 @@ Admin -> **Enrich song metadata** (app or website) fills in details across the l
 - **📺 Find a better mp3** (Write A Song in the app; song editor on the website)
   searches YouTube for a recording that matches the lyrics better and replaces the
   song's mp3 with it, then queues a lyric re-sync.
+
+## License
+
+Songerizer is free software under the [GNU General Public License v3.0](LICENSE), the
+same license as [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor),
+which it includes (with one patched file, in `app/newpipe-patches/`). You can use, change
+and share it; if you distribute a changed version, you must share its source under the
+same license.
