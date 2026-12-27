@@ -34,7 +34,7 @@ object SqlConsole {
         val statement = sql.trim().trimEnd(';').trim()
         if (statement.isEmpty()) return SqlOutcome.Failure("Enter a query.")
         return try {
-            val head = statement.trimStart('(', ' ', '\n', '\r', '\t').substringBefore(' ').lowercase()
+            val head = statement.trimStart('(', ' ', '\n', '\r', '\t').takeWhile { !it.isWhitespace() }.lowercase()
             if (head in READ_ONLY_STATEMENTS) {
                 select(db, statement)
             } else {

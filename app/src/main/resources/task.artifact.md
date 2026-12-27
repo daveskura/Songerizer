@@ -1,4 +1,0 @@
-- [x] Modify `MenuOption` enum in `MainActivity.kt` to add `visible` property
-- [x] Filter menu options in `MainMenuScreen`
-- [x] Verify changes (Build and Manual)
-- [x] Create walkthrough summary

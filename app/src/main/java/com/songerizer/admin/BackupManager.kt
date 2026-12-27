@@ -6,6 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -188,14 +189,12 @@ class BackupManager(
         }
 
         if (sawAudio) {
-            audioDir.deleteRecursively()
-            stagedAudio.renameTo(audioDir)
+            replace(audioDir, stagedAudio)
         } else {
             stagedAudio.deleteRecursively()
         }
         if (sawRecordings) {
-            recordingsDir.deleteRecursively()
-            stagedRecordings.renameTo(recordingsDir)
+            replace(recordingsDir, stagedRecordings)
         } else {
             stagedRecordings.deleteRecursively()
         }
@@ -204,8 +203,7 @@ class BackupManager(
         // process is killed (which the caller does right after this returns); deleting the
         // stale -wal/-shm here stops the next launch replaying them onto the new file.
         val db = dbFile()
-        if (db.exists()) db.delete()
-        newDb.renameTo(db)
+        replace(db, newDb)
         File(filesDir, "songs.db-wal").delete()
         File(filesDir, "songs.db-shm").delete()
 
@@ -215,6 +213,19 @@ class BackupManager(
             if (sawRecordings) append(" + recordings")
             append(". Prior state saved as ").append(snapshotName).append(".")
         }
+    }
+
+    /** Swaps [staged] in for [current], putting [current] back if the swap fails. */
+    private fun replace(current: File, staged: File) {
+        val old = File(current.parentFile, "${current.name}.old").apply { deleteRecursively() }
+        if (current.exists() && !current.renameTo(old)) {
+            throw IOException("couldn't move the current ${current.name} aside")
+        }
+        if (!staged.renameTo(current)) {
+            old.renameTo(current)
+            throw IOException("couldn't put the restored ${current.name} in place")
+        }
+        old.deleteRecursively()
     }
 
     // --- folder-style restore (files pushed one at a time, no zip) --------------
@@ -263,18 +274,11 @@ class BackupManager(
         val sawAudio = stagedAudio.isDirectory && stagedAudio.listFiles()?.any { it.isFile } == true
         val sawRecordings = stagedRecordings.isDirectory && stagedRecordings.listFiles()?.any { it.isFile } == true
 
-        if (sawAudio) {
-            audioDir.deleteRecursively()
-            stagedAudio.renameTo(audioDir)
-        }
-        if (sawRecordings) {
-            recordingsDir.deleteRecursively()
-            stagedRecordings.renameTo(recordingsDir)
-        }
+        if (sawAudio) replace(audioDir, stagedAudio)
+        if (sawRecordings) replace(recordingsDir, stagedRecordings)
 
         val db = dbFile()
-        if (db.exists()) db.delete()
-        stagedDb.renameTo(db)
+        replace(db, stagedDb)
         File(filesDir, "songs.db-wal").delete()
         File(filesDir, "songs.db-shm").delete()
 

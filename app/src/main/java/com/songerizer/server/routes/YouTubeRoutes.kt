@@ -61,7 +61,11 @@ class YouTubeRoutes(
         } catch (e: Exception) {
             return@runBlocking JSONObject().put("ok", false).put("message", "Saved audio, but DB save failed: ${e.message}")
         }
-        val embedding = miniLmEmbedder().embedSong(title, artist, songKey = null, capo = capo, content = content)
+        // Embed what's stored: an existing song keeps its lyrics when none were sent
+        val saved = songRepository.getById(songId)
+        val embedding = miniLmEmbedder().embedSong(
+            title, artist, songKey = null, capo = saved?.capo ?: capo, content = saved?.content ?: content
+        )
         einsteinRepository.upsertEmbedding(songId, embedding)
         JSONObject().put("ok", true).put("id", songId)
     }

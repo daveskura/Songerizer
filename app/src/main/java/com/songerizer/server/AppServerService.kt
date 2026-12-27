@@ -45,6 +45,9 @@ class AppServerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         AppSettings.init(applicationContext)
         val usbOnly = intent?.getBooleanExtra(EXTRA_USB_ONLY, false) ?: false
+        // Before anything that can fail: Android kills the app if a foreground service stops
+        // without having called startForeground().
+        showNotification()
         if (server?.isAlive != true) {
             val localDatabase = LocalDatabase(applicationContext)
             val songRepository = SongRepository(localDatabase)
@@ -78,13 +81,17 @@ class AppServerService : Service() {
                 return START_NOT_STICKY
             }
         }
+        showNotification() // again, now that the addresses are known
+        return START_NOT_STICKY
+    }
+
+    private fun showNotification() {
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        return START_NOT_STICKY
     }
 
     override fun onDestroy() {

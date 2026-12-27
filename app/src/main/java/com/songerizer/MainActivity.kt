@@ -4367,13 +4367,16 @@ private fun RockyokieScreen(
                                         capo = capo,
                                         content = content
                                     )
+                                    // An existing song keeps its lyrics when none were typed
+                                    val saved = songRepository.getById(songId)
+                                        ?: Song(id = songId, title = title, artist = artist, content = content, capo = capo)
                                     val embedding = withContext(Dispatchers.Default) {
                                         miniLmEmbedder().embedSong(
-                                            title, artist, songKey = null, capo = capo, content = content
+                                            title, artist, songKey = null, capo = saved.capo, content = saved.content
                                         )
                                     }
                                     einsteinRepository.upsertEmbedding(songId, embedding)
-                                    savedSong = Song(id = songId, title = title, artist = artist, content = content, capo = capo)
+                                    savedSong = saved
                                     statusMessage = "Saved."
                                 } catch (e: Exception) {
                                     statusMessage = "Saved audio, but DB save failed: ${e.message}"

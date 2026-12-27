@@ -167,6 +167,13 @@ class SongerizerServer(
         val method = req.method
         val path = req.path
 
+        // There's no login, so any web page open in a browser on this network could otherwise
+        // post to the phone. Browsers name the page's site in Origin; scripts don't send it.
+        val origin = req.headers["origin"]
+        if (method != "GET" && origin != null && origin.substringAfter("://") != req.headers["host"]) {
+            return writeText(output, 403, "Refused: this request came from another website")
+        }
+
         if (method == "GET" && path == "/") return serveAsset(output, "web/index.html")
         if (method == "GET" && path == "/playlists.html") return serveAsset(output, "web/playlists.html")
         if (method == "GET" && path == "/fhz.html") return serveAsset(output, "web/fhz.html")
@@ -701,7 +708,10 @@ class SongerizerServer(
             while (remaining > 0) {
                 val want = minOf(buf.size.toLong(), remaining).toInt()
                 val n = input.read(buf, 0, want)
-                if (n < 0) break
+                if (n < 0) {
+                    dest.delete() // or a later restore could pick up the partial file
+                    throw IOException("upload cut off with $remaining of $len bytes missing")
+                }
                 out.write(buf, 0, n)
                 remaining -= n
             }
@@ -732,6 +742,7 @@ class SongerizerServer(
         206 -> "Partial Content"
         400 -> "Bad Request"
         401 -> "Unauthorized"
+        403 -> "Forbidden"
         404 -> "Not Found"
         416 -> "Range Not Satisfiable"
         500 -> "Internal Server Error"

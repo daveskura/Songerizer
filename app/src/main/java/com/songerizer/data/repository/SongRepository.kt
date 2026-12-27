@@ -331,7 +331,19 @@ class SongRepository(private val localDatabase: LocalDatabase) {
                 arrayOf(title, artist ?: "")
             ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else null }
 
-            if (matchId != null) {
+            if (matchId != null && songId == null) {
+                // Found by title, so this is a new copy of a song that's already here. Fields the
+                // caller left blank keep what the song has, or its lyrics would be wiped.
+                if (content.isNotBlank()) keepTimingsIfOnlyChordsChanged(matchId, content)
+                db.execSQL(
+                    "UPDATE songs SET capo = COALESCE(NULLIF(?, ''), capo), " +
+                        "content = COALESCE(NULLIF(?, ''), content), " +
+                        "`rank` = COALESCE(NULLIF(?, ''), `rank`), " +
+                        "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    arrayOf<Any>(capo, content, rank, matchId)
+                )
+                matchId
+            } else if (matchId != null) {
                 keepTimingsIfOnlyChordsChanged(matchId, content)
                 if (artist != null) {
                     db.execSQL(
@@ -414,7 +426,11 @@ class SongRepository(private val localDatabase: LocalDatabase) {
     }
 
     suspend fun deleteSong(songId: Int) = withContext(Dispatchers.IO) {
-        localDatabase.database.execSQL("DELETE FROM songs WHERE id = ?", arrayOf(songId))
+        val db = localDatabase.database
+        // SQLite can give a deleted song's id to a new song, which would then show up in
+        // the old one's playlists.
+        db.execSQL("DELETE FROM playlist_songs WHERE song_id = ?", arrayOf(songId))
+        db.execSQL("DELETE FROM songs WHERE id = ?", arrayOf(songId))
     }
 }
 

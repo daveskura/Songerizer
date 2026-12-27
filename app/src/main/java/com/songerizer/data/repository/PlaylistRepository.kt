@@ -82,9 +82,15 @@ class PlaylistRepository(private val localDatabase: LocalDatabase) {
     /** Replaces playlist [playlistId]'s song membership with exactly [songIds], in order. */
     suspend fun setPlaylistSongs(playlistId: Int, songIds: List<Int>) = withContext(Dispatchers.IO) {
         val db = localDatabase.database
-        db.execSQL("DELETE FROM playlist_songs WHERE playlist_id = ?", arrayOf(playlistId))
-        insertSongs(playlistId, songIds)
-        db.execSQL("UPDATE playlists SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", arrayOf(playlistId))
+        db.beginTransaction()
+        try {
+            db.execSQL("DELETE FROM playlist_songs WHERE playlist_id = ?", arrayOf(playlistId))
+            insertSongs(playlistId, songIds)
+            db.execSQL("UPDATE playlists SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", arrayOf(playlistId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     private fun insertSongs(playlistId: Int, songIds: List<Int>) {

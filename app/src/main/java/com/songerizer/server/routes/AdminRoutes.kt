@@ -58,7 +58,7 @@ class AdminRoutes(
         val statement = sql.trim()
         if (statement.isEmpty()) return JSONObject().put("error", "empty query")
         return try {
-            val head = statement.trimStart('(', ' ', '\n', '\r', '\t').substringBefore(' ').lowercase()
+            val head = statement.trimStart('(', ' ', '\n', '\r', '\t').takeWhile { !it.isWhitespace() }.lowercase()
             if (head in READ_ONLY_STATEMENTS) {
                 runSelect(statement)
             } else {
