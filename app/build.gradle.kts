@@ -15,6 +15,12 @@ val localProperties = Properties().apply {
 }
 val anthropicApiKey: String = localProperties.getProperty("ANTHROPIC_API_KEY", "")
 
+// The key that signs the shared "distribution" build lives outside the project, so it can't
+// end up on GitHub. Losing it means updates no longer install over the shared app.
+val signingDir = File(System.getProperty("user.home"), "Songerizer-signing")
+val signingFile = File(signingDir, "keystore.properties")
+val signing = Properties().apply { if (signingFile.exists()) signingFile.inputStream().use { load(it) } }
+
 // versionCode/versionPatch live here (not hardcoded below) so installDebug/installRelease
 // can bump them after every real deploy to a device -- see the doLast block near the bottom
 // of this file. versionName is always "1.<versionPatch, zero-padded to 3 digits>".
@@ -86,6 +92,15 @@ android {
         buildConfigField("String", "BUILD_DATE", "\"${SimpleDateFormat("yyyy-MM-dd").format(Date())}\"")
     }
 
+    signingConfigs {
+        if (signingFile.exists()) create("distribution") {
+            storeFile = File(signingDir, signing.getProperty("storeFile"))
+            storePassword = signing.getProperty("storePassword")
+            keyAlias = signing.getProperty("keyAlias")
+            keyPassword = signing.getProperty("keyPassword")
+        }
+    }
+
     buildTypes {
         release {
             optimization {
@@ -96,12 +111,13 @@ android {
         // app/src/distribution/assets/songs.db, built by build_empty_seed_db.py) and no personal
         // API keys baked in -- downloaders can add their own Anthropic key in Admin > Settings
         // (AppSettings' runtime override); without one, Claude features just show the existing
-        // "no key set" message. Reuses debug's signing config (the local
-        // debug.keystore) rather than a dedicated release key -- fine for informal sharing.
+        // "no key set" message. Signed with its own key (see signingDir
+        // above); without that key the APK comes out unsigned rather than debug-signed.
         // applicationIdSuffix lets this coexist on a dev device alongside the real app for testing.
         create("distribution") {
             initWith(getByName("debug"))
             isDebuggable = false
+            signingConfig = signingConfigs.findByName("distribution")
             applicationIdSuffix = ".public"
             buildConfigField("String", "ANTHROPIC_API_KEY", "\"\"")
         }
