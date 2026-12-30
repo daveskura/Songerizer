@@ -157,17 +157,23 @@ To push the mp3s after building/installing:
 This pushes every mp3 in `audio\` to the device's audio folder. It doesn't
 require a reinstall — rerun it any time the mp3 collection changes.
 
+**Careful:** it overwrites files of the same name on the device, and adds back
+files that were renamed or deleted there. The phone is the source of truth, so
+check that `audio\` is up to date first. To put a library back, use
+[Restoring](#restoring-pc---device) instead.
+
 ### Typical workflow after a build
 
 ```powershell
 .\gradlew.bat installDebug
-.\push_audio.ps1
 ```
+
+The songs already on the device stay there, so there's no need to push audio again.
 
 ### Backups (device -> PC)
 
-The tablet is the source of truth for songs and downloaded audio. To pull a full
-copy down:
+The phone is the source of truth for songs and downloaded audio. To pull a full
+copy down (the script works for any device, despite its name):
 
 ```powershell
 .\backup_from_tablet.ps1
@@ -177,6 +183,17 @@ This writes `backups\songerizer-<timestamp>\` (gitignored) containing `songs.db`
 `audio\`, `recordings\` (`.m4a` takes, up to two per song) and a `manifest.json`. It's a plain `adb pull` of each
 file — nothing is zipped on the device first, so it stays fast on a large
 library. Every run is a full, independent copy.
+
+Keep a copy on another drive too: a backup on the PC's only disk is lost with it.
+
+**Not in a backup**, so save these separately if you need them:
+
+- The release signing key in `%USERPROFILE%\Songerizer-signing`. It can't be
+  recreated, and shared-app updates won't install without it. Keep it private.
+- `local.properties` and the `.env` files (API keys and passwords).
+- App settings (display name, auto-scroll, an API key entered in the app) and custom
+  icons.
+- The lyric sync speech model, which downloads again when needed.
 
 Alternatives, on the **website's** Admin page (the app's own Admin screen has no
 backup buttons):
@@ -213,14 +230,14 @@ in Karaoke the current word is highlighted and the chord box changes as each
 chord comes up. That needs per-word timings for each song: Whisper speech
 recognition transcribes the mp3 with word timestamps, those are lined up with the
 written lyrics in `songs.content`, and the result is stored as JSON in
-`songs.word_timings`. The tablet can do this itself, or the PC can with
+`songs.word_timings`. The phone can do this itself, or the PC can with
 `align_lyrics.py` — both produce the same JSON.
 
-### On the tablet (⏱)
+### On the phone (⏱)
 
 After fixing a song's lyrics or audio, tap **⏱ Sync lyrics to audio** — in the
 song editor in the app, or on the song page of the website. Then leave the
-tablet alone for a few minutes: a song takes roughly 1–1.5× its length. The
+phone alone for a few minutes: a song takes roughly 1–1.5× its length. The
 status line under the button and a "Syncing lyrics" notification show progress;
 the screen can sleep meanwhile.
 
@@ -232,7 +249,7 @@ the screen can sleep meanwhile.
   song with no timings or with lyrics/audio changed since. It's slow (hours for a
   big library), so it's best left overnight; Cancel stops it.
 - A re-sync of a song whose lyrics and audio haven't changed only replaces its
-  timings if it heard at least as many words — tablet timings never overwrite
+  timings if it heard at least as many words — phone timings never overwrite
   better PC ones.
 - How it works (`app/src/main/java/com/songerizer/lyricsync/`): the mp3 is decoded
   to 16 kHz, whisper.cpp (`app/src/main/cpp/songwhisper.cpp`) transcribes it with
@@ -248,7 +265,7 @@ the screen can sleep meanwhile.
 Faster on a good PC, and better for the whole library in one go. One-time setup:
 `pip install faster-whisper`.
 
-With the tablet plugged in over USB and the app open on Admin with **Start
+With the phone plugged in over USB and the app open on Admin with **Start
 server** tapped:
 
 ```powershell
@@ -260,13 +277,13 @@ python align_lyrics.py --titles "Angie" --force --model medium   # redo one, mor
 ```
 
 - It talks to the app's server, so it reads songs and mp3s straight off the
-  tablet and writes back **only** `word_timings` — safe to keep using the app
+  phone and writes back **only** `word_timings` — safe to keep using the app
   while it runs. Ctrl+C any time; rerunning carries on where it stopped.
 - **New songs:** just rerun it. Each result records a fingerprint of the lyrics
   and the size of the audio it was made from, so a run only picks up songs with
   no timings or with lyrics/audio changed since (or ⏱ tapped). The app checks the
   same fingerprint and ignores stale timings.
-- `--host <tablet's IP>` works over Wi-Fi instead of USB.
+- `--host <phone's IP>` works over Wi-Fi instead of USB.
 - Roughly 1–3 min per song on a CPU with the default `small` model; the whole
   library is an overnight job.
 - `--local --db <songs.db> --audio-dir <folder>` runs against files on the PC
@@ -284,7 +301,7 @@ FROM songs WHERE word_timings IS NOT NULL ORDER BY coverage;
 the app ignores the timings and falls back to its old fixed-pace scrolling;
 around 0.4–0.5 is worth a listen, or a rerun with `--force --model medium`.
 The `model` field says where timings came from (`small` = PC,
-`whisper.cpp small.en-q5_1` = tablet).
+`whisper.cpp small.en-q5_1` = phone).
 
 ### The Gig
 
