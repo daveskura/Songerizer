@@ -71,6 +71,15 @@ val patchedNewPipeExtractorJar = tasks.register<Jar>("patchedNewPipeExtractorJar
     from(compileNewPipeExtractorPatches.get().destinationDirectory)
 }
 
+// The shared build's package name, as registered in the Android Developer Console. A build type
+// can only add a suffix to the default applicationId, so replacing it has to happen here. The
+// personal builds stay com.songerizer: renaming those would orphan the library on the device.
+androidComponents {
+    onVariants(selector().withBuildType("distribution")) { variant ->
+        variant.applicationId.set("io.github.daveskura.songerizer")
+    }
+}
+
 android {
     namespace = "com.songerizer"
     compileSdk {
@@ -113,12 +122,12 @@ android {
         // (AppSettings' runtime override); without one, Claude features just show the existing
         // "no key set" message. Signed with its own key (see signingDir
         // above); without that key the APK comes out unsigned rather than debug-signed.
-        // applicationIdSuffix lets this coexist on a dev device alongside the real app for testing.
+        // Its package name is set in the androidComponents block above; being different from the
+        // personal app's lets the two coexist on a dev device.
         create("distribution") {
             initWith(getByName("debug"))
             isDebuggable = false
             signingConfig = signingConfigs.findByName("distribution")
-            applicationIdSuffix = ".public"
             buildConfigField("String", "ANTHROPIC_API_KEY", "\"\"")
         }
     }

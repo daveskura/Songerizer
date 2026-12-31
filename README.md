@@ -85,7 +85,7 @@ replaces the library on the device, so back it up first.
 ## Sharing the app
 
 The `distribution` build is the one to give to other people: an empty library and
-no API key. It installs as a separate app (`com.songerizer.public`), so it can sit
+no API key. It installs as a separate app (`io.github.daveskura.songerizer`), so it can sit
 beside your own copy without touching its data. With the device connected:
 
 ```powershell
